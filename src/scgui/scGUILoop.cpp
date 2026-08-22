@@ -113,6 +113,12 @@ namespace SCGUILoop {
 		if (idol.CharaId >= 0) {
 			obj.AddMember("clothId", rapidjson::Value(idol.ClothId), allocator);
 			obj.AddMember("hairId", rapidjson::Value(idol.HairId), allocator);
+			if (idol.CostumeStatusLoaded) {
+				obj.AddMember("costumeMstCostumeId", rapidjson::Value(idol.CostumeMstCostumeId), allocator);
+				obj.AddMember("costumeMstCharacterInfoId", rapidjson::Value(idol.CostumeMstCharacterInfoId), allocator);
+				obj.AddMember("costumeType", rapidjson::Value(idol.CostumeType), allocator);
+				obj.AddMember("costumeResourceId", rapidjson::Value(idol.CostumeResourceId), allocator);
+			}
 
 			rapidjson::Value accessoryIds(rapidjson::kArrayType);
 			for (int i = 0; i < idol.AccessoryIdsLength; ++i) {
@@ -129,6 +135,11 @@ namespace SCGUILoop {
 		if (idol.CharaId >= 0) {
 			if (v.HasMember("clothId") && v["clothId"].IsInt()) idol.ClothId = v["clothId"].GetInt();
 			if (v.HasMember("hairId") && v["hairId"].IsInt()) idol.HairId = v["hairId"].GetInt();
+			if (v.HasMember("costumeMstCostumeId") && v["costumeMstCostumeId"].IsInt()) idol.CostumeMstCostumeId = v["costumeMstCostumeId"].GetInt();
+			if (v.HasMember("costumeMstCharacterInfoId") && v["costumeMstCharacterInfoId"].IsInt()) idol.CostumeMstCharacterInfoId = v["costumeMstCharacterInfoId"].GetInt();
+			if (v.HasMember("costumeType") && v["costumeType"].IsInt()) idol.CostumeType = v["costumeType"].GetInt();
+			if (v.HasMember("costumeResourceId") && v["costumeResourceId"].IsInt()) idol.CostumeResourceId = v["costumeResourceId"].GetInt();
+			idol.CostumeStatusLoaded = idol.CostumeMstCostumeId >= 0 && idol.CostumeMstCharacterInfoId >= 0;
 			if (v.HasMember("accessoryIds") && v["accessoryIds"].IsArray()) {
 				const auto& arr = v["accessoryIds"].GetArray();
 				if ((idol.AccessoryIdsLength = arr.Size()) > 0) {
@@ -453,6 +464,10 @@ namespace SCGUILoop {
 			ImGui::SameLine();
 			HELP_TOOLTIP("(?)", "在进入换装窗口前勾选有效。\nActive only when checked before entering costume changing view.");
 
+			ImGui::Checkbox("Apply costume changes automatically", &g_apply_costumes_automatically);
+			ImGui::SameLine();
+			HELP_TOOLTIP("(?)", "勾选后将自动应用所选服装（如用于Photo Studio），为安全起见将禁止确认所选服装。\nSelected costumes will be applied automatically (like in Photo Studio), and Confirm button will be banned for safety reason.");
+
 			ImGui::Checkbox("Enable VocalSeparatedOn forcibly", &g_override_isVocalSeparatedOn);
 			ImGui::SameLine();
 			HELP_TOOLTIP("(?)", "若最终播放MV时的歌曲或所选角色不支持分段演唱则会导致卡死或崩溃。\nGame will freeze or crash if finally selected song or idols don't support separated vocal.");
@@ -740,9 +755,11 @@ namespace SCGUILoop {
 			}
 
 			if (ImGui::CollapsingHeader("Assets", ImGuiTreeNodeFlags_DefaultOpen)) {
-				ImGui::Checkbox("Use quick probing for unknown shaders", &g_shader_quickprobing);
+				ImGui::Checkbox("Use unsafe probing for unknown shaders", &g_shader_unsafe_probing);
+				HELP_TOOLTIP("(?)", "对不认识的渲染程序使用unsafe实现迅速检查，但随游戏引擎版本更新有崩溃风险。\nUse unsafe probing for unknown shaders extream quickly, with crash risk after game engine updates.");
+				ImGui::Checkbox("Use quick probing for unknown shaders (when not unsafe)", &g_shader_quickprobing);
 				ImGui::SameLine();
-				HELP_TOOLTIP("(?)", "对不认识的渲染程序启用快速探测。\nUse quick probing for unknwon shaders. (quick upper: 8192)");
+				HELP_TOOLTIP("(?)", "（在非unsafe模式下）对不认识的渲染程序启用快速探测。\nUse quick probing for unknown shaders. (quick upper: 8192; only available in not unsafe mode)");
 				ImGui::Checkbox("Output asset names", &g_loadasset_output);
 				ImGui::SameLine();
 				HELP_TOOLTIP("(?)", "在资源加载时输出资源和资源包的名称。\nOutput assets' name and AssetBundle's name when loaded.");

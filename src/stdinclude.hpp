@@ -6,6 +6,7 @@
 #include <shlobj.h>
 
 #include <cinttypes>
+#include <cstddef>
 
 #include <filesystem>
 #include <fstream>
@@ -230,6 +231,31 @@ public:
 
 
 namespace managed { struct UnitIdol {}; }
+struct MstCostumeSnapshot {
+	static void* klass_MstCostume;
+	static MethodInfo* method_MstCostume_get_Id;
+	static MethodInfo* method_MstCostume_get_MstCharacterInfoId;
+	static MethodInfo* method_MstCostume_get_CostumeType;
+	static MethodInfo* method_MstCostume_get_ResourceId;
+	static MethodInfo* method_MstCostume_set_Id;
+	static MethodInfo* method_MstCostume_set_MstCharacterInfoId;
+	static MethodInfo* method_MstCostume_set_CostumeType;
+	static MethodInfo* method_MstCostume_set_ResourceId;
+
+	static void InitReflectionSymbols();
+	static void ResetAllRecords();
+
+	void* CostumeHandle = nullptr;
+	int Id = -1;
+	int MstCharacterInfoId = -1;
+	int CostumeType = -1;
+	int ResourceId = -1;
+
+	void Load(Il2CppObject* costume);
+	void Reset();
+	void Dispose();
+};
+
 struct UnitIdol {
 	static void* klass_UnitIdol;
 	static void* field_UnitIdol_charaId;
@@ -237,15 +263,8 @@ struct UnitIdol {
 	static void* field_UnitIdol_hairId;
 	static void* field_UnitIdol_accessoryIds;
 
-	static void InitUnitIdol(void* unitIdolInstance) {
-		if (field_UnitIdol_accessoryIds == nullptr) {
-			klass_UnitIdol = il2cpp_symbols::get_class_from_instance(unitIdolInstance);
-			field_UnitIdol_charaId = il2cpp_class_get_field_from_name(klass_UnitIdol, "charaId");
-			field_UnitIdol_clothId = il2cpp_class_get_field_from_name(klass_UnitIdol, "clothId");
-			field_UnitIdol_hairId = il2cpp_class_get_field_from_name(klass_UnitIdol, "hairId");
-			field_UnitIdol_accessoryIds = il2cpp_class_get_field_from_name(klass_UnitIdol, "accessoryIds");
-		}
-	}
+	static void InitUnitIdol(void* unitIdolInstance);
+
 
 	int CharaId = -1;
 	int ClothId = 0;
@@ -253,8 +272,14 @@ struct UnitIdol {
 	int* AccessoryIds = nullptr;
 	int AccessoryIdsLength = 0;
 
+	bool CostumeStatusLoaded = false;
+	int CostumeMstCostumeId = -1;
+	int CostumeMstCharacterInfoId = -1;
+	int CostumeType = -1;
+	int CostumeResourceId = -1;
+
 	void ReadFrom(managed::UnitIdol* managed);
-	void ApplyTo(managed::UnitIdol* managed);
+	void ApplyTo(managed::UnitIdol* managed, bool applyMstDataWhenPossible);
 
 	void Clear();
 	bool IsEmpty() const;
@@ -374,6 +399,7 @@ extern bool g_unlock_all_headwear;
 extern bool g_show_hidden_costumes;
 extern bool g_save_and_replace_costume_changes;
 extern bool g_overrie_mv_unit_idols;
+extern bool g_apply_costumes_automatically;
 extern bool g_override_isVocalSeparatedOn;
 extern bool g_enable_chara_param_edit;
 extern float g_font_size_offset;
@@ -386,6 +412,7 @@ extern bool g_reenable_clipPlane;
 extern float g_nearClipPlane;
 extern float g_farClipPlane;
 extern bool g_shader_quickprobing;
+extern bool g_shader_unsafe_probing;
 extern bool g_loadasset_output;
 extern bool g_extract_asset;
 extern bool g_extract_asset_image;

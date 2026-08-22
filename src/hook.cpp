@@ -14,6 +14,8 @@
 #include <rapidjson/writer.h>
 #include <rapidjson/filewritestream.h>
 
+#include "tools/unsafe.hpp"
+
 //using namespace std;
 
 std::function<void()> g_on_hook_ready;
@@ -219,9 +221,9 @@ void AddSafetyHook(const char* orig_name, void* orig, void* hook, SafetyHookInli
 	printf(_fmt_##" (%s, %s)\n", _name_##_offset, MH_StatusToString(_name_##stat1), MH_StatusToString(_name_##stat2))
 #endif
 #define ADD_HOOK_1(_name_) ADD_HOOK(_name_, #_name_##" at %p")
-#define ADD_HOOK_ADDR(_name_, _str_assembly_, _str_namespace_, _str_class_, _str_method_, _val_param_count_) \
-	auto _name_##_addr = il2cpp_symbols_logged::get_method_pointer(_str_assembly_, _str_namespace_, _str_class_, _str_method_, _val_param_count_); \
-	ADD_HOOK_1(_name_);
+#define ADD_HOOK_ADDR(_raw_assembly_, _raw_namespace_, _raw_class_, _raw_method_, _val_param_count_) \
+	auto _raw_class_##_##_raw_method_##_addr = il2cpp_symbols_logged::get_method_pointer(#_raw_assembly_, #_raw_namespace_, #_raw_class_, #_raw_method_, _val_param_count_); \
+	ADD_HOOK_1(_raw_class_##_##_raw_method_);
 #pragma endregion
 
 bool exd = false;
@@ -935,6 +937,28 @@ namespace
 			printf("[INFO] Shader data won't be saved for a quick probing.\n");
 		}
 	}
+	bool DetectShaderTextureIdsUnsafe(const std::string& shaderName, Il2CppObject* material, std::vector<int>& propIds) {
+		bool isFirst = true;
+		for (auto id : propIds) {
+			if (!isFirst) std::cout << ", ";
+			std::cout << id;
+			isFirst = false;
+		}
+		std::cout << "}" << std::endl;
+
+		auto success = material_texture_ids_sim::enumerate_texture_property_name_ids_from_managed_material(
+			material, propIds
+		);
+
+		isFirst = true;
+		for (auto id : propIds) {
+			if (!isFirst) std::cout << ", ";
+			std::cout << id;
+			isFirst = false;
+		}
+		std::cout << "}" << std::endl;
+		return success;
+	}
 
 	bool TryLoadShaderData(const std::string& shaderName) {
 		auto filepath = g_localify_base / "shaders" / shaderName;
@@ -1173,7 +1197,13 @@ namespace
 				std::vector<int> propIds{};
 				uint32_t upper = g_shader_quickprobing ? 8192 : 0;
 				printf("Detecting shader '%s'... (%i)\n", shaderName.c_str(), upper);
-				DetectShaderTextureIds(shaderName, material, propIds, upper);
+				if (!(g_shader_unsafe_probing && DetectShaderTextureIdsUnsafe(shaderName, material, propIds))) {
+					if (g_shader_unsafe_probing) {
+						printf("Failed to probe unsafely. Fall back to normal probing...\n");
+						propIds.clear();
+					}
+					DetectShaderTextureIds(shaderName, material, propIds, upper);
+				}
 				shaderPropIds.emplace(shaderName, propIds);
 				it = shaderPropIds.find(shaderName);
 			}
@@ -2122,15 +2152,6 @@ namespace
 #endif
 
 
-	HOOK_ORIG_TYPE CostumeChangeViewModel_ctor_orig;
-	void CostumeChangeViewModel_ctor_hook(Il2CppObject* _this, Il2CppObject* parameter, int characterId, void* settingCostumeSet, bool isAllDressOrdered, void* defaultCostumeSet) {
-		if (g_show_hidden_costumes) {
-			isAllDressOrdered = true;
-		}
-		return HOOK_CAST_CALL(void, CostumeChangeViewModel_ctor)(_this, parameter, characterId, settingCostumeSet, isAllDressOrdered, defaultCostumeSet);
-	}
-
-
 	void ModifyOnStageIdols(void* onStageIdols) {
 		__try {
 			auto idolsLength = il2cpp_array_length(onStageIdols);
@@ -2143,7 +2164,7 @@ namespace
 
 					auto it = savedCostumes.find(idol.CharaId);
 					if (it != savedCostumes.end()) {
-						it->second.ApplyTo(item);
+						it->second.ApplyTo(item, true);
 						std::cout << "CharaId " << it->first << " has been modified." << std::endl;
 					}
 				}
@@ -2154,10 +2175,10 @@ namespace
 					printf("[WARNING]: `onStageIdols.Length` = %d, greater than expected `overridenMvUnitIdols_length`.\n", idolsLength);
 					loopMax = overridenMvUnitIdols_length;
 				}
-				for (int i = 0; i < idolsLength; ++i) {
+				for (int i = 0; i < loopMax; ++i) {
 					if (!overridenMvUnitIdols[i].IsEmpty()) {
 						auto item = (managed::UnitIdol*)il2cpp_symbols::array_get_value(onStageIdols, i);
-						overridenMvUnitIdols[i].ApplyTo(item);
+						overridenMvUnitIdols[i].ApplyTo(item, true);
 						printf("MV unit idol [%d] is overriden.\n", i);
 					}
 				}
@@ -2169,22 +2190,28 @@ namespace
 	}
 
 	HOOK_ORIG_TYPE LiveMVStartData_ctor_orig;
-	void LiveMVStartData_ctor_hook(void* _this, void* mvStage, void* onStageIdols, void* cameraworkConfig, int vocalSeparatedMode, int renderingDynamicRange, int soundEffectMode, bool isSortIdols) {
+	void LiveMVStartData_ctor_hook(void* _this, void* mvStage, void* sceneName, void* onStageIdols, void* cameraworkConfig, int vocalSeparatedMode, int vocalSeparatedSoloIndex, int renderingDynamicRange, int soundEffectMode, bool isSortIdols) {
 		if (g_override_isVocalSeparatedOn) {
 			vocalSeparatedMode = 1;
 		}
-		HOOK_CAST_CALL(void*, LiveMVStartData_ctor)(_this, mvStage, onStageIdols, cameraworkConfig, vocalSeparatedMode, renderingDynamicRange, soundEffectMode, isSortIdols);
-		ModifyOnStageIdols(onStageIdols);
+		HOOK_CAST_CALL(void*, LiveMVStartData_ctor)(_this, mvStage, sceneName, onStageIdols, cameraworkConfig, vocalSeparatedMode, vocalSeparatedSoloIndex, renderingDynamicRange, soundEffectMode, isSortIdols);
 	}
 
-	HOOK_ORIG_TYPE RunwayEventStartData_ctor_orig;
-	void RunwayEventStartData_ctor_hook(void* _this, void* mvStage, void* onStageIdols) {
+	void* GetLiveStartDataOnStageIdols(Il2CppObject* data) {
+		if (data == nullptr) return nullptr;
+		auto method_get_OnStageIdols = il2cpp_symbols_logged::get_method(
+			il2cpp_object_get_class(data), "get_OnStageIdols", 0
+		);
+		return method_get_OnStageIdols->Invoke(data, {});
+	}
+
+	HOOK_ORIG_TYPE LiveStartDataExtensions_PreLoadAsync_orig;
+	void* LiveStartDataExtensions_PreLoadAsync_hook(void* retstr, Il2CppObject* data, const MethodInfo* method) {
+		auto onStageIdols = GetLiveStartDataOnStageIdols(data);
 		if (onStageIdols != nullptr) {
-			if (0 == strcmp("UnitIdolWithMstCostume[]", ((Il2CppObject*)onStageIdols)->klass->name)) {
-				ModifyOnStageIdols(onStageIdols);
-			}
+			ModifyOnStageIdols(onStageIdols);
 		}
-		HOOK_CAST_CALL(void, RunwayEventStartData_ctor)(_this, mvStage, onStageIdols);
+		return HOOK_CAST_CALL(void*, LiveStartDataExtensions_PreLoadAsync)(retstr, data, method);
 	}
 
 
@@ -2354,19 +2381,30 @@ namespace
 		checkCostumeListReply(_this, ret, "mstAccessoryId_");
 		return ret;
 	}
+#endif
 
 	HOOK_ORIG_TYPE LiveMVUnitConfirmationModel_ctor_orig;
-	void LiveMVUnitConfirmationModel_ctor_hook(void* _this, void* musicData, void* saveData, void* unitListReply, void* costumeService) {
-		confirmationingModel = true;
-		cacheDressMap.clear();
-		cacheHairMap.clear();
-		cacheAccessoryMap.clear();
+	void LiveMVUnitConfirmationModel_ctor_hook(void* _this, void* musicData, void* saveData, void* unitListReply, void* costumeService, void* autoCoordinateFlag) {
+		MstCostumeSnapshot::ResetAllRecords();
+		HOOK_CAST_CALL(void, LiveMVUnitConfirmationModel_ctor)(_this, musicData, saveData, unitListReply, costumeService, autoCoordinateFlag);
+		return;
 
-		HOOK_CAST_CALL(void, LiveMVUnitConfirmationModel_ctor)(_this, musicData, saveData, unitListReply, costumeService);
-		confirmationingModel = false;
+		//confirmationingModel = true;
+		//cacheDressMap.clear();
+		//cacheHairMap.clear();
+		//cacheAccessoryMap.clear();
+		//
+		//HOOK_CAST_CALL(void, LiveMVUnitConfirmationModel_ctor)(_this, musicData, saveData, unitListReply, costumeService);
+		//confirmationingModel = false;
+		//return;
+	}
+
+	HOOK_ORIG_TYPE RunwayUnitConfirmationModel_ctor_orig;
+	void RunwayUnitConfirmationModel_ctor_hook(void* _this, int eventId, int stageId, void* saveData, void* unitListReply, void* costumeService, void* historyReply) {
+		MstCostumeSnapshot::ResetAllRecords();
+		HOOK_CAST_CALL(void, RunwayUnitConfirmationModel_ctor)(_this, eventId, stageId, saveData, unitListReply, costumeService, historyReply);
 		return;
 	}
-#endif
 
 	void updateSwayStringPoint(void* _this) {
 		if (!g_enable_chara_param_edit) return;
@@ -2471,75 +2509,75 @@ namespace
 		return HOOK_CAST_CALL(void*, MvUnitSlotGenerator_NewMvUnitSlot)(slot, idol, method);
 	}
 
-	bool checkMusicDataSatisfy(void* _this, void* unit, int pos = -1) {
-		static auto musicData_klass = il2cpp_symbols_logged::get_class("PRISM.Legacy.dll", "PRISM.Live", "MusicData");
-		static auto master_klass = il2cpp_symbols_logged::get_class("PRISM.Definitions.dll", "PRISM.Definitions", "MstSong");
-
-		static auto masterData_field = il2cpp_symbols_logged::il2cpp_class_get_field_from_name(musicData_klass, "<Master>k__BackingField");
-		static auto isSongParts_field = il2cpp_symbols_logged::il2cpp_class_get_field_from_name(master_klass, "<IsSongParts>k__BackingField");
-
-		const auto masterData = il2cpp_symbols::read_field(_this, masterData_field);
-		const auto isSongParts = il2cpp_symbols::read_field<bool>(masterData, isSongParts_field);
-		if (!isSongParts) return false;
-
-		static auto klass_LiveUnit = il2cpp_symbols::get_class_from_instance(unit);
-		static auto mtd_LiveUnit_get_Idols = il2cpp_class_get_method_from_name(klass_LiveUnit, "get_Idols", 0);
-		static auto func_LiveUnit_get_Idols = reinterpret_cast<void* (*)(void*, MethodInfo*)>(mtd_LiveUnit_get_Idols->methodPointer);
-
-		static auto MusicData_IsOriginalMember = reinterpret_cast<bool (*)(void*, int)>(
-			il2cpp_symbols_logged::get_method_pointer("PRISM.Legacy.dll", "PRISM.Live", "MusicData", "IsOriginalMember", 1)
-			);
-
-		auto idols = func_LiveUnit_get_Idols(unit, mtd_LiveUnit_get_Idols);
-		bool ret = true;
-		int currentSlot = 0;
-		il2cpp_symbols::iterate_IEnumerable(idols, [&](void* idol) {
-			__try {
-				const auto idol_klass = il2cpp_symbols::get_class_from_instance(idol);
-				const auto characterId_field = il2cpp_class_get_field_from_name(idol_klass, "<CharacterId>k__BackingField");
-				//const auto characterId = il2cpp_symbols::read_field<int>(idol, characterId_field);
-				const auto get_CharacterId = reinterpret_cast<int (*)(void*)>(
-					il2cpp_symbols::get_method_pointer("PRISM.Legacy.dll", "PRISM.Live", "LiveIdol", "get_CharacterId", 0)
-					);
-				const auto characterId = get_CharacterId(idol);
-				const auto isOrigMember = MusicData_IsOriginalMember(_this, characterId);
-				if (!isOrigMember) {
-					if (pos == -1) {
-						ret = false;
-					}
-					else {
-						if (currentSlot == pos) ret = false;
-					}
-				}
-				currentSlot++;
-			}
-			__except (seh_filter(GetExceptionInformation())) {
-				printf("SEH exception detected in `checkMusicDataSatisfy|iterate_IEnumerable`.\n");
-			}
-			});
-
-		return ret;
-	}
-
-	HOOK_ORIG_TYPE CheckVocalSeparatedSatisfy_orig;
-	bool CheckVocalSeparatedSatisfy_hook(void* _this, void* unit, void* mtd) {
-		if (!g_allow_same_idol) {
-			return HOOK_CAST_CALL(bool, CheckVocalSeparatedSatisfy)(
-				_this, unit, mtd);
-		}
-
-		return checkMusicDataSatisfy(_this, unit);
-	}
-
-	HOOK_ORIG_TYPE CheckLimitedVocalSeparatedSatisfy_2_orig;
-	bool CheckLimitedVocalSeparatedSatisfy_2_hook(void* _this, void* unit, int pos, void* mtd) {
-		if (!g_allow_same_idol) {
-			return HOOK_CAST_CALL(bool, CheckLimitedVocalSeparatedSatisfy_2)(
-				_this, unit, pos, mtd);
-		}
-		// printf("CheckLimitedVocalSeparatedSatisfy: %d\n", pos);
-		return checkMusicDataSatisfy(_this, unit, pos);
-	}
+	//bool checkMusicDataSatisfy(void* _this, void* unit, int pos = -1) {
+	//	static auto musicData_klass = il2cpp_symbols_logged::get_class("PRISM.Legacy.dll", "PRISM.Live", "MusicData");
+	//	static auto master_klass = il2cpp_symbols_logged::get_class("PRISM.Definitions.dll", "PRISM.Definitions", "MstSong");
+	//
+	//	static auto masterData_field = il2cpp_symbols_logged::il2cpp_class_get_field_from_name(musicData_klass, "<Master>k__BackingField");
+	//	static auto isSongParts_field = il2cpp_symbols_logged::il2cpp_class_get_field_from_name(master_klass, "<IsSongParts>k__BackingField");
+	//
+	//	const auto masterData = il2cpp_symbols::read_field(_this, masterData_field);
+	//	const auto isSongParts = il2cpp_symbols::read_field<bool>(masterData, isSongParts_field);
+	//	if (!isSongParts) return false;
+	//
+	//	static auto klass_LiveUnit = il2cpp_symbols::get_class_from_instance(unit);
+	//	static auto mtd_LiveUnit_get_Idols = il2cpp_class_get_method_from_name(klass_LiveUnit, "get_Idols", 0);
+	//	static auto func_LiveUnit_get_Idols = reinterpret_cast<void* (*)(void*, MethodInfo*)>(mtd_LiveUnit_get_Idols->methodPointer);
+	//
+	//	static auto MusicData_IsOriginalMember = reinterpret_cast<bool (*)(void*, int)>(
+	//		il2cpp_symbols_logged::get_method_pointer("PRISM.Legacy.dll", "PRISM.Live", "MusicData", "IsOriginalMember", 1)
+	//		);
+	//
+	//	auto idols = func_LiveUnit_get_Idols(unit, mtd_LiveUnit_get_Idols);
+	//	bool ret = true;
+	//	int currentSlot = 0;
+	//	il2cpp_symbols::iterate_IEnumerable(idols, [&](void* idol) {
+	//		__try {
+	//			const auto idol_klass = il2cpp_symbols::get_class_from_instance(idol);
+	//			const auto characterId_field = il2cpp_class_get_field_from_name(idol_klass, "<CharacterId>k__BackingField");
+	//			//const auto characterId = il2cpp_symbols::read_field<int>(idol, characterId_field);
+	//			const auto get_CharacterId = reinterpret_cast<int (*)(void*)>(
+	//				il2cpp_symbols::get_method_pointer("PRISM.Legacy.dll", "PRISM.Live", "LiveIdol", "get_CharacterId", 0)
+	//				);
+	//			const auto characterId = get_CharacterId(idol);
+	//			const auto isOrigMember = MusicData_IsOriginalMember(_this, characterId);
+	//			if (!isOrigMember) {
+	//				if (pos == -1) {
+	//					ret = false;
+	//				}
+	//				else {
+	//					if (currentSlot == pos) ret = false;
+	//				}
+	//			}
+	//			currentSlot++;
+	//		}
+	//		__except (seh_filter(GetExceptionInformation())) {
+	//			printf("SEH exception detected in `checkMusicDataSatisfy|iterate_IEnumerable`.\n");
+	//		}
+	//		});
+	//
+	//	return ret;
+	//}
+	//
+	//HOOK_ORIG_TYPE CheckVocalSeparatedSatisfy_orig;
+	//bool CheckVocalSeparatedSatisfy_hook(void* _this, void* unit, void* mtd) {
+	//	if (!g_allow_same_idol) {
+	//		return HOOK_CAST_CALL(bool, CheckVocalSeparatedSatisfy)(
+	//			_this, unit, mtd);
+	//	}
+	//
+	//	return checkMusicDataSatisfy(_this, unit);
+	//}
+	//
+	//HOOK_ORIG_TYPE CheckLimitedVocalSeparatedSatisfy_2_orig;
+	//bool CheckLimitedVocalSeparatedSatisfy_2_hook(void* _this, void* unit, int pos, void* mtd) {
+	//	if (!g_allow_same_idol) {
+	//		return HOOK_CAST_CALL(bool, CheckLimitedVocalSeparatedSatisfy_2)(
+	//			_this, unit, pos, mtd);
+	//	}
+	//	// printf("CheckLimitedVocalSeparatedSatisfy: %d\n", pos);
+	//	return checkMusicDataSatisfy(_this, unit, pos);
+	//}
 
 	HOOK_ORIG_TYPE LiveMVUnitMemberChangePresenter_initializeAsync_b_4_MoveNext_orig;
 	void LiveMVUnitMemberChangePresenter_initializeAsync_b_4_MoveNext_hook(void* _this, MethodInfo* method) {
@@ -2894,6 +2932,35 @@ namespace
 
 		return method_Subject_OnNext->methodPointer;
 	}
+
+	void ReadPreviewCostumeStatus(Il2CppObject* viewModel, UnitIdol& unitIdol) {
+		static auto method_get_PreviewCostumeSet = il2cpp_symbols_logged::get_method(
+			"PRISM.Adapters.dll", "PRISM.Adapters.CostumeChange",
+			"CostumeChangeViewModel", "get_PreviewCostumeSet", 0
+		);
+		static auto method_get_Costume = il2cpp_symbols_logged::get_method(
+			"PRISM.Legacy.dll", "PRISM.Domain",
+			"CostumeSetData", "get_Costume", 0
+		);
+
+		static auto klass_CostumeStatus = il2cpp_symbols_logged::get_class(
+			"PRISM.Module.Networking.dll", "PRISM.Module.Networking.Stub.Status", "CostumeStatus"
+		);
+		static auto method_get_MstCostumeId = il2cpp_symbols_logged::get_method(klass_CostumeStatus, "get_MstCostumeId", 0);
+		static auto method_get_MstCharacterInfoId = il2cpp_symbols_logged::get_method(klass_CostumeStatus, "get_MstCharacterInfoId", 0);
+		static auto method_get_CostumeType = il2cpp_symbols_logged::get_method(klass_CostumeStatus, "get_CostumeType", 0);
+		static auto method_get_ResourceId = il2cpp_symbols_logged::get_method(klass_CostumeStatus, "get_ResourceId", 0);
+
+		auto previewCostumeSet = method_get_PreviewCostumeSet->Invoke(viewModel, {});
+		auto costume = method_get_Costume->Invoke(previewCostumeSet, {});
+
+		unitIdol.CostumeStatusLoaded = true;
+		unitIdol.CostumeMstCostumeId = method_get_MstCostumeId->Invoke(costume, {})->unbox_value<int>();
+		unitIdol.CostumeMstCharacterInfoId = method_get_MstCharacterInfoId->Invoke(costume, {})->unbox_value<int>();
+		unitIdol.CostumeType = method_get_CostumeType->Invoke(costume, {})->unbox_value<int>();
+		unitIdol.CostumeResourceId = method_get_ResourceId->Invoke(costume, {})->unbox_value<int>();
+	}
+
 	HOOK_ORIG_TYPE Subject_OnNext_orig;
 	void Subject_OnNext_hook(void* _this, void* value, void* mi) {
 		HOOK_CAST_CALL(void, Subject_OnNext)(_this, value, mi);
@@ -2915,6 +2982,10 @@ namespace
 
 				UnitIdol data;
 				data.ReadFrom(idol);
+				// `GetPreviewUnitIdol` only returns a base UnitIdol without MstCostume
+				// an extra call to fill `MstCostumeId` is required
+				ReadPreviewCostumeStatus((Il2CppObject*)value, data);
+
 				std::cout << "Saved UnitIdel = ";
 				data.Print(std::cout);
 
@@ -3030,17 +3101,67 @@ namespace
 			printf("MagicaClothController_Awake_hook\n");
 		}
 
-		static auto klass = il2cpp_symbols_logged::get_class("PRISM.Module.CustomMagicaCloth.dll", "PRISM.Module.CustomMagicaCloth", "MagicaClothController");
-		static auto method_get_Inertia = il2cpp_class_get_method_from_name(klass, "get_Inertia", 0);
-		auto method_get_Radius = il2cpp_class_get_method_from_name(klass, "get_Radius", 0);
+		if (g_magicacloth_override) {
+			static auto klass = il2cpp_symbols_logged::get_class("PRISM.Module.CustomMagicaCloth.dll", "PRISM.Module.CustomMagicaCloth", "MagicaClothController");
+			static auto method_get_Inertia = il2cpp_class_get_method_from_name(klass, "get_Inertia", 0);
+			auto method_get_Radius = il2cpp_class_get_method_from_name(klass, "get_Radius", 0);
 
-		auto inertia = method_get_Inertia->Invoke<managed::MagicaCloth2::BodyParamFloatProperty*>(_this, {});
-		inertia->MinValue = g_magicacloth_inertia_min;
-		inertia->MaxValue = g_magicacloth_inertia_max;
+			auto inertia = method_get_Inertia->Invoke<managed::MagicaCloth2::BodyParamFloatProperty*>(_this, {});
+			inertia->MinValue = g_magicacloth_inertia_min;
+			inertia->MaxValue = g_magicacloth_inertia_max;
 
-		auto radius = method_get_Radius->Invoke<managed::MagicaCloth2::BodyParamFloatProperty*>(_this, {});
-		radius->MinValue = g_magicacloth_radius_min;
-		radius->MaxValue = g_magicacloth_radius_max;
+			auto radius = method_get_Radius->Invoke<managed::MagicaCloth2::BodyParamFloatProperty*>(_this, {});
+			radius->MinValue = g_magicacloth_radius_min;
+			radius->MaxValue = g_magicacloth_radius_max;
+		}
+	}
+
+
+	void (*fp_CostumeChangeViewModel_Apply)(void* _this);
+
+	HOOK_DEF(void, CostumeChangeViewModel__ctor)(void* _this, void* parameter, int characterId, void* settingCostumeSet, bool isAllDressOrdered, bool isEnableDressOrderTab, void* defaultCostumeSet) {
+		if (g_show_hidden_costumes) {
+			isAllDressOrdered = true;
+		}
+		HOOK_CAST_CALL(void, CostumeChangeViewModel__ctor)(_this, parameter, characterId, settingCostumeSet, isAllDressOrdered, isEnableDressOrderTab, defaultCostumeSet);
+	}
+
+	HOOK_DEF(bool, CostumeChangeViewModel_CanDecide0)(void* _this) {
+		return g_apply_costumes_automatically
+			? false
+			: HOOK_CAST_CALL(bool, CostumeChangeViewModel_CanDecide0)(_this);
+	}
+
+	HOOK_DEF(bool, CostumeChangeViewModel_CanDecide2)(void* _this, int partType, bool isAllDressOrdered) {
+		return g_apply_costumes_automatically
+			? false
+			: HOOK_CAST_CALL(bool, CostumeChangeViewModel_CanDecide2)(_this, partType, isAllDressOrdered);
+	}
+
+	HOOK_DEF(void, CostumeChangeViewModel_RefreshViewModels)(void* _this) {
+
+		auto method_GetPreviewUnitIdol = il2cpp_symbols_logged::get_method(
+			"PRISM.Adapters.dll", "PRISM.Adapters.CostumeChange",
+			"CostumeChangeViewModel", "GetPreviewUnitIdol", 0
+		);
+		auto previewUnitIdol = (managed::UnitIdol*)method_GetPreviewUnitIdol->Invoke((Il2CppObject*)_this, {});
+		UnitIdol idolData;
+		idolData.ReadFrom(previewUnitIdol);
+		auto it = savedCostumes.find(idolData.CharaId);
+		if (it != savedCostumes.end()) {
+			it->second.ApplyTo(previewUnitIdol, false);
+			std::cout << "CharaId " << it->first << " has been modified." << std::endl;
+		}
+
+		HOOK_CAST_CALL(void, CostumeChangeViewModel_RefreshViewModels)(_this);
+	}
+
+	HOOK_DEF(void, CostumeChangeViewModel_ModifyPreview)(void* _this, void* action) {
+		HOOK_CAST_CALL(void, CostumeChangeViewModel_ModifyPreview)(_this, action);
+		if (g_apply_costumes_automatically && fp_CostumeChangeViewModel_Apply) {
+			fp_CostumeChangeViewModel_Apply(_this);
+			printf("CostumeChangeViewModel.Apply();\n");
+		}
 	}
 
 
@@ -3447,14 +3568,14 @@ namespace
 			"MvUnitSlotGenerator", "NewMvUnitSlot", 2
 		);
 
-		auto CheckVocalSeparatedSatisfy_addr = il2cpp_symbols::get_method_pointer(
-			"PRISM.Legacy.dll", "PRISM.Live",
-			"MusicData", "CheckVocalSeparatedSatisfy", 1
-		);
-		auto CheckLimitedVocalSeparatedSatisfy_2_addr = il2cpp_symbols::get_method_pointer(
-			"PRISM.Legacy.dll", "PRISM.Live",
-			"MusicData", "CheckLimitedVocalSeparatedSatisfy", 2
-		);
+		//auto CheckVocalSeparatedSatisfy_addr = il2cpp_symbols::get_method_pointer(
+		//	"PRISM.Legacy.dll", "PRISM.Live",
+		//	"MusicData", "CheckVocalSeparatedSatisfy", 1
+		//);
+		//auto CheckLimitedVocalSeparatedSatisfy_2_addr = il2cpp_symbols::get_method_pointer(
+		//	"PRISM.Legacy.dll", "PRISM.Live",
+		//	"MusicData", "CheckLimitedVocalSeparatedSatisfy", 2
+		//);
 
 		auto CriWareErrorHandler_HandleMessage_addr = il2cpp_symbols::get_method_pointer(
 			"CriMw.CriWare.Runtime.dll", "CriWare",
@@ -3511,7 +3632,12 @@ namespace
 
 		auto LiveMVUnitConfirmationModel_ctor_addr = il2cpp_symbols::get_method_pointer(
 			"PRISM.Service.dll", "PRISM.Service.Live",
-			"LiveMvUnitConfirmationModel", ".ctor", 4
+			"LiveMvUnitConfirmationModel", ".ctor", 5
+		);
+
+		auto RunwayUnitConfirmationModel_ctor_addr = il2cpp_symbols::get_method_pointer(
+			"PRISM.Adapters.dll", "PRISM.Adapters",
+			"RunwayUnitConfirmationModel", ".ctor", 6
 		);
 
 		auto SwayString_SetupPoint_addr = il2cpp_symbols::get_method_pointer(
@@ -3521,17 +3647,18 @@ namespace
 
 		auto CostumeChangeViewModel_ctor_addr = il2cpp_symbols::get_method_pointer(
 			"PRISM.Adapters", "PRISM.Adapters.CostumeChange",
-			"CostumeChangeViewModel", ".ctor", 5
+			"CostumeChangeViewModel", ".ctor", 6
 		);
 
 		auto LiveMVStartData_ctor_addr = il2cpp_symbols::get_method_pointer(
 			"PRISM.Legacy", "PRISM.Live",
-			"LiveMVStartData", ".ctor", 7
+			"LiveMVStartData", ".ctor", 9
 		);
 
-		auto RunwayEventStartData_ctor_addr = il2cpp_symbols_logged::get_method_pointer(
-			"PRISM.Legacy", "PRISM.RunwayEvent",
-			"RunwayEventStartData", ".ctor", 2
+
+		auto LiveStartDataExtensions_PreLoadAsync_addr = il2cpp_symbols_logged::get_method_pointer(
+			"PRISM.Legacy.dll", "PRISM.Live",
+			"LiveStartDataExtensions", "PreLoadAsync", 1
 		);
 
 		auto Subject_OnNext_addr = GetSubject_OnNext_addr();
@@ -3569,6 +3696,26 @@ namespace
 		auto MagicaClothController_Awake_addr = il2cpp_symbols_logged::get_method_pointer(
 			"PRISM.Module.CustomMagicaCloth.dll", "PRISM.Module.CustomMagicaCloth",
 			"MagicaClothController", "Awake", 0
+		);
+
+		auto CostumeChangeViewModel_Apply_addr = il2cpp_symbols_logged::get_method_pointer(
+			"PRISM.Adapters.dll", "PRISM.Adapters.CostumeChange", "CostumeChangeViewModel", "Apply", 0
+		);
+		fp_CostumeChangeViewModel_Apply = reinterpret_cast<void(*)(void*)>(CostumeChangeViewModel_Apply_addr);
+
+		auto CostumeChangeViewModel__ctor_addr = il2cpp_symbols_logged::get_method_pointer(
+			"PRISM.Adapters.dll", "PRISM.Adapters.CostumeChange",
+			"CostumeChangeViewModel", ".ctor", 6
+		);
+
+		auto CostumeChangeViewModel_CanDecide0_addr = il2cpp_symbols_logged::get_method_pointer(
+			"PRISM.Adapters.dll", "PRISM.Adapters.CostumeChange",
+			"CostumeChangeViewModel", "CanDecide", 0
+		);
+
+		auto CostumeChangeViewModel_CanDecide2_addr = il2cpp_symbols_logged::get_method_pointer(
+			"PRISM.Adapters.dll", "PRISM.Adapters.CostumeChange",
+			"CostumeChangeViewModel", "CanDecide", 2
 		);
 
 #pragma endregion
@@ -3615,13 +3762,14 @@ namespace
 		//ADD_HOOK(GetCostumeListReply_get_CostumeList, "GetCostumeListReply_get_CostumeList at %p");
 		//ADD_HOOK(GetCostumeListReply_get_HairstyleList, "GetCostumeListReply_get_HairstyleList at %p");
 		//ADD_HOOK(GetCostumeListReply_get_AccessoryList, "GetCostumeListReply_get_AccessoryList at %p");
-		//ADD_HOOK(LiveMVUnitConfirmationModel_ctor, "LiveMVUnitConfirmationModel_ctor at %p");
+		ADD_HOOK(LiveMVUnitConfirmationModel_ctor, "LiveMVUnitConfirmationModel_ctor at %p");
+		ADD_HOOK(RunwayUnitConfirmationModel_ctor, "RunwayUnitConfirmationModel_ctor at %p");
 		ADD_HOOK(SwayString_SetupPoint, "SwayString_SetupPoint at %p");
 		ADD_HOOK(LiveMVUnit_GetMemberChangeRequestData, "LiveMVUnit_GetMemberChangeRequestData at %p");
 		ADD_HOOK(LiveMVUnitMemberChangePresenter_initializeAsync_b_4_MoveNext, "LiveMVUnitMemberChangePresenter_initializeAsync_b_4_MoveNext at %p");
 		ADD_HOOK(MvUnitSlotGenerator_NewMvUnitSlot, "MvUnitSlotGenerator_NewMvUnitSlot at %p");
-		ADD_HOOK(CheckVocalSeparatedSatisfy, "CheckVocalSeparatedSatisfy at %p");
-		ADD_HOOK(CheckLimitedVocalSeparatedSatisfy_2, "CheckLimitedVocalSeparatedSatisfy_2 at %p");
+		//ADD_HOOK(CheckVocalSeparatedSatisfy, "CheckVocalSeparatedSatisfy at %p");
+		//ADD_HOOK(CheckLimitedVocalSeparatedSatisfy_2, "CheckLimitedVocalSeparatedSatisfy_2 at %p");
 		ADD_HOOK(CriWareErrorHandler_HandleMessage, "CriWareErrorHandler_HandleMessage at %p");
 		ADD_HOOK(GGIregualDetector_ShowPopup, "GGIregualDetector_ShowPopup at %p");
 		ADD_HOOK(DMMGameGuard_NPGameMonCallback, "DMMGameGuard_NPGameMonCallback at %p");
@@ -3631,9 +3779,8 @@ namespace
 		ADD_HOOK(set_vsync_count, "set_vsync_count at %p");
 		ADD_HOOK(Unity_Quit, "Unity_Quit at %p");
 
-		ADD_HOOK(CostumeChangeViewModel_ctor, "CostumeChangeViewModel_ctor at %p");
 		ADD_HOOK(LiveMVStartData_ctor, "LiveMVStartData_ctor at %p");
-		ADD_HOOK_1(RunwayEventStartData_ctor);
+		ADD_HOOK_1(LiveStartDataExtensions_PreLoadAsync);
 
 		ADD_HOOK_1(Subject_OnNext);
 		ADD_HOOK_1(MagicaCloth_BuildAndRun);
@@ -3643,6 +3790,12 @@ namespace
 		//ADD_HOOK_1(BodyParamFloatProperty__ctor);
 		//ADD_HOOK_1(BodyParamFloatProperty__getValue);
 		ADD_HOOK_1(MagicaClothController_Awake);
+
+		ADD_HOOK_1(CostumeChangeViewModel__ctor);
+		ADD_HOOK_1(CostumeChangeViewModel_CanDecide0);
+		ADD_HOOK_1(CostumeChangeViewModel_CanDecide2);
+		ADD_HOOK_ADDR(PRISM.Adapters.dll, PRISM.Adapters.CostumeChange, CostumeChangeViewModel, RefreshViewModels, 0);
+		ADD_HOOK_ADDR(PRISM.Adapters.dll, PRISM.Adapters.CostumeChange, CostumeChangeViewModel, ModifyPreview, 1);
 
 		tools::AddNetworkingHooks();
 
