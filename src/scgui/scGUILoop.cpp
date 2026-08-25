@@ -2,6 +2,7 @@
 #include "stdinclude.hpp"
 #include "scgui/scGUIData.hpp"
 #include "scgui/scGUIAction.hpp"
+#include "camera/cameraMotion.hpp"
 #include <rapidjson/document.h>
 #include <rapidjson/writer.h>
 #include <rapidjson/stringbuffer.h>
@@ -156,6 +157,49 @@ namespace SCGUILoop {
 
 	static std::vector<FreeCamState> freeCamSlots(1);
 	char newFreeCamSlotName[32]{};
+
+	struct CameraMotionSlot {
+		std::string name{};
+		std::string payload{};
+		CameraMotion::ClipInfo info{};
+	};
+
+	rapidjson::Value SerializeCameraMotionSlot(const CameraMotionSlot& slot, rapidjson::Document::AllocatorType& allocator) {
+		rapidjson::Value obj(rapidjson::kObjectType);
+		if (!slot.name.empty()) obj.AddMember("name", rapidjson::Value(slot.name.c_str(), allocator), allocator);
+		if (!slot.payload.empty()) {
+			obj.AddMember("fps", slot.info.fps, allocator);
+			obj.AddMember("frames", slot.info.frameCount, allocator);
+			obj.AddMember("duration", slot.info.durationSeconds, allocator);
+			obj.AddMember("data", rapidjson::Value(slot.payload.c_str(), allocator), allocator);
+		}
+		return obj;
+	}
+
+	bool DeserializeCameraMotionSlot(const rapidjson::Value& value, CameraMotionSlot* slot, std::string* error) {
+		if (!value.IsObject()) {
+			if (error) *error = "Camera-motion slot must be a JSON object.";
+			return false;
+		}
+
+		CameraMotionSlot parsed{};
+		if (value.HasMember("name") && value["name"].IsString()) parsed.name = value["name"].GetString();
+		if (value.HasMember("data")) {
+			if (!value["data"].IsString()) {
+				if (error) *error = "Camera-motion slot data must be a string.";
+				return false;
+			}
+			parsed.payload = value["data"].GetString();
+			if (!CameraMotion::InspectPayload(parsed.payload, &parsed.info, error)) return false;
+		}
+
+		*slot = std::move(parsed);
+		return true;
+	}
+
+	static std::vector<CameraMotionSlot> cameraMotionSlots(1);
+	static int capturingCameraMotionSlot = -1;
+	static int loadedCameraMotionSlot = -1;
 
 	// call ShowMessageBox(...) function instead of setting this varaible directly
 	std::string ___messageBoxContent{};
@@ -445,6 +489,202 @@ namespace SCGUILoop {
 
 	void devTabLoop();
 
+	void cameraMotionLoop() {
+		if (!ImGui::CollapsingHeader("Camera Motion", ImGuiTreeNodeFlags_DefaultOpen)) return;
+
+		auto status = CameraMotion::GetStatus();
+		ImGui::Text("Status: %s", CameraMotion::ModeName(status.mode));
+		if (status.mode != CameraMotion::Mode::Idle) {
+			ImGui::TextDisabled("Active-camera samples since arm: %llu",
+				static_cast<unsigned long long>(status.sampleCount));
+		}
+		if (status.mode == CameraMotion::Mode::CaptureArmed) {
+			ImGui::SameLine();
+			ImGui::TextDisabled(status.entryMarkerDetected
+				? "(MV entry detected; waiting for camera frame 1)"
+				: "(waiting for MV entry marker)");
+		}
+		else if (status.mode == CameraMotion::Mode::Recording) {
+			ImGui::SameLine();
+			ImGui::TextDisabled("(%zu frames / %.2f s)", status.frameCount,
+				status.timeSeconds);
+		}
+		else if (status.mode == CameraMotion::Mode::LoadArmed) {
+			ImGui::SameLine();
+			ImGui::TextDisabled(status.entryMarkerDetected
+				? "(MV entry detected; waiting to align on camera frame 1)"
+				: "(waiting for MV entry marker)");
+		}
+		else if (status.mode == CameraMotion::Mode::Playing || status.mode == CameraMotion::Mode::Holding) {
+			ImGui::SameLine();
+			ImGui::TextDisabled("(%zu / %zu, %.2f / %.2f s)", status.frameIndex + 1,
+				status.frameCount, status.timeSeconds, status.durationSeconds);
+		}
+
+		if (status.mode != CameraMotion::Mode::Idle) {
+			if (ImGui::Button("Unlock / Cancel##CameraMotion")) {
+				CameraMotion::Unlock();
+				capturingCameraMotionSlot = -1;
+				loadedCameraMotionSlot = -1;
+			}
+		}
+
+		ImGui::Separator();
+		ImGui::Text("Camera Motion Slots:");
+		ImGui::Dummy(ImVec2(40, 0));
+		ImGui::SameLine();
+		if (ImGui::Button("Export to clipboard##CameraMotion")) {
+			rapidjson::Document doc;
+			doc.SetArray();
+			auto& allocator = doc.GetAllocator();
+			for (const auto& slot : cameraMotionSlots) {
+				doc.PushBack(SerializeCameraMotionSlot(slot, allocator), allocator);
+			}
+			rapidjson::StringBuffer buffer;
+			rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+			doc.Accept(writer);
+			std::string serialized(buffer.GetString());
+			ShowMessageBox(WriteClipboard(serialized) ? "Success" : "Failed");
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Append from clipboard##CameraMotion")) {
+			std::string text;
+			if (!ReadClipboard(&text)) {
+				ShowMessageBox("Failed to read clipboard.");
+			}
+			else {
+				rapidjson::Document doc;
+				doc.Parse(text.c_str());
+				if (doc.HasParseError() || !doc.IsArray()) {
+					ShowMessageBox("Clipboard does not contain a camera-motion slot array.");
+				}
+				else {
+					std::vector<CameraMotionSlot> imported;
+					std::string error;
+					for (const auto& value : doc.GetArray()) {
+						CameraMotionSlot slot{};
+						if (!DeserializeCameraMotionSlot(value, &slot, &error)) break;
+						imported.emplace_back(std::move(slot));
+					}
+					if (!error.empty()) {
+						ShowMessageBox(error);
+					}
+					else {
+						for (auto& slot : imported) cameraMotionSlots.emplace_back(std::move(slot));
+						ShowMessageBox("Success");
+					}
+				}
+			}
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Remove all saved motions##CameraMotion")) {
+			CameraMotion::Unlock();
+			cameraMotionSlots.clear();
+			capturingCameraMotionSlot = -1;
+			loadedCameraMotionSlot = -1;
+		}
+
+		for (int i = 0; i < static_cast<int>(cameraMotionSlots.size()); ++i) {
+			ImGui::PushID(0x434d0000 + i);
+			auto& slot = cameraMotionSlots[i];
+			const bool isCapturing = capturingCameraMotionSlot == i &&
+				(status.mode == CameraMotion::Mode::CaptureArmed || status.mode == CameraMotion::Mode::Recording);
+
+			if (ImGui::Button(isCapturing ? "Stop Capture" : "Capture")) {
+				if (isCapturing) {
+					std::string payload;
+					std::string error;
+					CameraMotion::ClipInfo info{};
+					if (CameraMotion::StopCapture(&payload, &info, &error)) {
+						slot.payload = std::move(payload);
+						slot.info = info;
+						ShowMessageBox("Camera motion captured.");
+					}
+					else {
+						ShowMessageBox(error);
+					}
+					capturingCameraMotionSlot = -1;
+				}
+				else {
+					CameraMotion::Unlock();
+					CameraMotion::ArmCapture();
+					capturingCameraMotionSlot = i;
+					loadedCameraMotionSlot = -1;
+				}
+			}
+			ImGui::SameLine();
+			ImGui::BeginDisabled(slot.payload.empty());
+			if (ImGui::Button("Load")) {
+				std::string error;
+				CameraMotion::ClipInfo info{};
+				if (CameraMotion::ArmLoad(slot.payload, &info, &error)) {
+					slot.info = info;
+					capturingCameraMotionSlot = -1;
+					loadedCameraMotionSlot = i;
+				}
+				else {
+					ShowMessageBox(error);
+				}
+			}
+			ImGui::EndDisabled();
+			ImGui::SameLine();
+
+			std::string slotName = slot.name.empty() ? "Slot " + std::to_string(i + 1) : slot.name;
+			if (!slot.payload.empty()) {
+				ImGui::PushStyleColor(ImGuiCol_Button, (ImVec4)ImColor(0.0f, 0.4f, 0.8f, 1.0f));
+			}
+			else {
+				ImGui::PushStyleColor(ImGuiCol_Button, (ImVec4)ImColor(0.5f, 0.5f, 0.5f, 1.0f));
+			}
+			ImGui::Button(slotName.c_str(), ImVec2(80, 0));
+			ImGui::PopStyleColor();
+			if (!slot.payload.empty()) {
+				ImGui::SameLine();
+				ImGui::TextDisabled("%u frames / %.2f s", slot.info.frameCount,
+					slot.info.durationSeconds);
+			}
+
+			ImGui::SameLine();
+			if (ImGui::Button("Clear")) {
+				if (capturingCameraMotionSlot == i || loadedCameraMotionSlot == i) CameraMotion::Unlock();
+				slot.payload.clear();
+				slot.info = {};
+				capturingCameraMotionSlot = capturingCameraMotionSlot == i ? -1 : capturingCameraMotionSlot;
+				loadedCameraMotionSlot = loadedCameraMotionSlot == i ? -1 : loadedCameraMotionSlot;
+			}
+			ImGui::SameLine();
+			bool removed = false;
+			if (ImGui::Button("Remove")) {
+				if (capturingCameraMotionSlot == i || loadedCameraMotionSlot == i) CameraMotion::Unlock();
+				if (capturingCameraMotionSlot > i) --capturingCameraMotionSlot;
+				else if (capturingCameraMotionSlot == i) capturingCameraMotionSlot = -1;
+				if (loadedCameraMotionSlot > i) --loadedCameraMotionSlot;
+				else if (loadedCameraMotionSlot == i) loadedCameraMotionSlot = -1;
+				cameraMotionSlots.erase(cameraMotionSlots.begin() + i);
+				removed = true;
+			}
+			ImGui::SameLine();
+			if (!removed && ImGui::Button("Rename")) {
+				const int slotIndex = i;
+				ShowInputPopup("Enter a new camera-motion slot name:", slotName,
+					[slotIndex](bool isOk, std::string input) {
+						if (isOk && slotIndex >= 0 && slotIndex < static_cast<int>(cameraMotionSlots.size())) {
+							cameraMotionSlots[slotIndex].name = std::move(input);
+						}
+					});
+			}
+
+			ImGui::PopID();
+			if (removed) --i;
+		}
+
+		ImGui::Dummy(ImVec2(40, 0));
+		ImGui::SameLine();
+		if (ImGui::Button("Add New Slot##CameraMotion")) {
+			cameraMotionSlots.emplace_back();
+		}
+	}
+
 	void mainLoop() {
 		if (ImGui::Begin("SC Plugin Config")) {
 			if (ImGui::Button("Reload Config And Translate Data")) {
@@ -537,10 +777,13 @@ namespace SCGUILoop {
 			}
 
 			if (ImGui::CollapsingHeader("Camera Info", ImGuiTreeNodeFlags_DefaultOpen)) {
-				ImGui::InputFloat("Game Camera FOV", &SCGUIData::sysCamFov);
-				ImGui::InputFloat3("Game Camera Pos (x, y, z)", &SCGUIData::sysCamPos.x);
-				ImGui::InputFloat3("Game Camera LookAt (x, y, z)", &SCGUIData::sysCamLookAt.x);
-				ImGui::InputFloat4("Game Camera Rotation (w, x, y, z)", &SCGUIData::sysCamRot.w);
+				ImGui::InputFloat("Game Camera FOV", &SCGUIData::sysCamFov, 0.0f, 0.0f, "%.3f", ImGuiInputTextFlags_ReadOnly);
+				ImGui::InputFloat3("Game Camera Pos (x, y, z)", &SCGUIData::sysCamPos.x, "%.3f", ImGuiInputTextFlags_ReadOnly);
+				ImGui::InputFloat3("Game Camera LookAt (x, y, z)", &SCGUIData::sysCamLookAt.x, "%.3f", ImGuiInputTextFlags_ReadOnly);
+				float cameraRotationWxyz[] = {
+					SCGUIData::sysCamRot.w, SCGUIData::sysCamRot.x, SCGUIData::sysCamRot.y, SCGUIData::sysCamRot.z
+				};
+				ImGui::InputFloat4("Game Camera Rotation (w, x, y, z)", cameraRotationWxyz, "%.3f", ImGuiInputTextFlags_ReadOnly);
 
 				if (ImGui::CollapsingHeader("Free Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
 					int cameraMode = g_enable_free_camera ? 1 : g_enable_camera_offset ? 2 : 0;
@@ -727,6 +970,8 @@ namespace SCGUILoop {
 						freeCamSlots.emplace_back();
 					}
 				}
+
+				cameraMotionLoop();
 			}
 
 			if (ImGui::CollapsingHeader("MagicaCloth", ImGuiTreeNodeFlags_DefaultOpen)) {

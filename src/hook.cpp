@@ -1,10 +1,12 @@
 #include <stdinclude.hpp>
+#include <cmath>
 #include <unordered_set>
 #include <ranges>
 #include <set>
 #include <Psapi.h>
 #include <intsafe.h>
 #include "scgui/scGUIData.hpp"
+#include "camera/cameraMotion.hpp"
 #include <scgui/scGUIMain.hpp>
 #include <mhotkey.hpp>
 #include <cpprest/http_client.h>
@@ -1704,6 +1706,29 @@ namespace
 		return HOOK_CAST_CALL(void, TimelineController_SetLyric)(_this, il2cpp_string_new(newText.c_str()));
 	}
 
+	void* timelineClockGcHandle = nullptr;
+	void CacheTimelineController(void* instance) {
+		const auto current = timelineClockGcHandle
+			? il2cpp_gchandle_get_target(timelineClockGcHandle)
+			: nullptr;
+		if (current == instance) return;
+		if (timelineClockGcHandle) il2cpp_gchandle_free(std::exchange(timelineClockGcHandle, nullptr));
+		timelineClockGcHandle = il2cpp_gchandle_new(instance, false);
+	}
+
+	HOOK_ORIG_TYPE TimelineController_Play_orig;
+	void TimelineController_Play_hook(void* _this) {
+		CacheTimelineController(_this);
+		return HOOK_CAST_CALL(void, TimelineController_Play)(_this);
+	}
+
+	HOOK_ORIG_TYPE TimelineController_get_time_orig;
+	double TimelineController_get_time_hook(void* _this) {
+		const auto value = HOOK_CAST_CALL(double, TimelineController_get_time)(_this);
+		CacheTimelineController(_this);
+		return value;
+	}
+
 	HOOK_ORIG_TYPE TMP_Text_set_text_orig;
 	void TMP_Text_set_text_hook(void* _this, Il2CppString* value) {
 		if (needPrintStack) {
@@ -2638,9 +2663,15 @@ namespace
 
 	void* baseCameraTransform = nullptr;
 	void* baseCamera = nullptr;
+	CameraMotion::Frame resolvedCameraMotion{};
+	bool resolvedCameraMotionValid = false;
 
 	HOOK_ORIG_TYPE Unity_set_fieldOfView_orig;
 	void Unity_set_fieldOfView_hook(void* _this, float single) {
+		if (_this == baseCamera && CameraMotion::IsPlaybackActive() &&
+			resolvedCameraMotionValid && !g_enable_free_camera) {
+			single = resolvedCameraMotion.fov;
+		}
 		return HOOK_CAST_CALL(void, Unity_set_fieldOfView)(_this, single);
 	}
 	HOOK_ORIG_TYPE Unity_get_fieldOfView_orig;
@@ -2665,17 +2696,41 @@ namespace
 			std::abs(origFov - lastAppliedFov) < 0.0001f;
 		const auto baseFov = fovAlreadyOffset ? lastRawFov : origFov;
 
-		if (guiStarting) {
-			SCGUIData::sysCamFov = offsetMode ? baseFov : origFov;
-		}
-		if (g_enable_free_camera) {
-			const auto fov = SCCamera::baseCamera.fov;
-			Unity_set_fieldOfView_hook(_this, fov);
-			return fov;
-		}
-		if (offsetMode) {
-			const auto fov = baseFov + SCCamera::baseCamera.fov;
-			Unity_set_fieldOfView_hook(_this, fov);
+			if (guiStarting) {
+				float baseFov = origFov;
+				if (!g_enable_free_camera && g_enable_camera_offset && offsetFovValid) {
+					auto diff = origFov - lastAppliedFov;
+					if (diff < 0.0f) diff = -diff;
+					if (diff < 0.0001f) {
+						baseFov = lastRawFov;
+					}
+				}
+				SCGUIData::sysCamFov = baseFov;
+			}
+			if (g_enable_free_camera) {
+				const auto fov = SCCamera::baseCamera.fov;
+				Unity_set_fieldOfView_hook(_this, fov);
+				return fov;
+			}
+			if (CameraMotion::IsPlaybackActive()) {
+				offsetFovValid = false;
+				if (resolvedCameraMotionValid) {
+					HOOK_CAST_CALL(void, Unity_set_fieldOfView)(_this, resolvedCameraMotion.fov);
+					return resolvedCameraMotion.fov;
+				}
+				return origFov;
+			}
+			if (g_enable_camera_offset) {
+				float baseFov = origFov;
+				if (offsetFovValid) {
+					auto diff = origFov - lastAppliedFov;
+					if (diff < 0.0f) diff = -diff;
+					if (diff < 0.0001f) {
+						baseFov = lastRawFov;
+					}
+				}
+				const auto fov = baseFov + SCCamera::baseCamera.fov;
+				Unity_set_fieldOfView_hook(_this, fov);
 
 			offsetFovValid = true;
 			lastRawFov = baseFov;
@@ -2694,6 +2749,10 @@ namespace
 				worldPosition.x = pos.x;
 				worldPosition.y = pos.y;
 				worldPosition.z = pos.z;
+			}
+			else if (CameraMotion::IsPlaybackActive() && resolvedCameraMotionValid) {
+				// Keep the exact resolved quaternion; a later game LookAt would replace it.
+				return;
 			}
 		}
 		return HOOK_CAST_CALL(void, Unity_InternalLookAt)(_this, worldPosition, worldUp);
@@ -2742,6 +2801,10 @@ namespace
 
 	HOOK_ORIG_TYPE Unity_set_rotation_orig;
 	void Unity_set_rotation_hook(void* _this, Quaternion_t value) {
+		if (_this == baseCameraTransform && CameraMotion::IsPlaybackActive() &&
+			resolvedCameraMotionValid && !g_enable_free_camera) {
+			value = resolvedCameraMotion.rotation;
+		}
 		return HOOK_CAST_CALL(void, Unity_set_rotation)(_this, value);
 	}
 	HOOK_ORIG_TYPE Unity_get_rotation_orig;
@@ -2771,6 +2834,10 @@ namespace
 				up->z = 0;
 				Unity_InternalLookAt_hook(_this, *pos, *up);
 			}
+			else if (CameraMotion::IsPlaybackActive() && resolvedCameraMotionValid) {
+				ret = resolvedCameraMotion.rotation;
+				HOOK_CAST_CALL(void, Unity_set_rotation)(_this, ret);
+			}
 		}
 
 		return ret;
@@ -2778,7 +2845,83 @@ namespace
 
 	HOOK_ORIG_TYPE Unity_set_position_orig;
 	void Unity_set_position_hook(void* _this, Vector3_t value) {
+		if (_this == baseCameraTransform && CameraMotion::IsPlaybackActive() &&
+			resolvedCameraMotionValid && !g_enable_free_camera) {
+			value = resolvedCameraMotion.position;
+		}
 		return HOOK_CAST_CALL(void, Unity_set_position)(_this, value);
+	}
+
+	int (*Unity_Time_get_frameCount)() = nullptr;
+	bool TryGetTimelineTime(double* value) {
+		if (!value || !timelineClockGcHandle || !HOOK_GET_ORIG(TimelineController_get_time) ||
+			!Object_IsNativeObjectAlive) return false;
+
+		auto* controller = il2cpp_gchandle_get_target(timelineClockGcHandle);
+		if (!controller || !Object_IsNativeObjectAlive(controller)) {
+			il2cpp_gchandle_free(std::exchange(timelineClockGcHandle, nullptr));
+			return false;
+		}
+
+		*value = HOOK_CAST_CALL(double, TimelineController_get_time)(controller);
+		return std::isfinite(*value);
+	}
+
+	bool ProcessCameraMotionFrame(const Vector3_t& rawPosition, const Quaternion_t& rawRotation,
+		CameraMotion::Frame* resolvedFrame) {
+		if (!CameraMotion::IsActive() || !Unity_Time_get_frameCount) return false;
+
+		static int lastProcessedFrame = -1;
+		const auto unityFrame = Unity_Time_get_frameCount();
+		if (unityFrame == lastProcessedFrame) {
+			if (CameraMotion::IsPlaybackActive() && resolvedCameraMotionValid && !g_enable_free_camera) {
+				if (resolvedFrame) *resolvedFrame = resolvedCameraMotion;
+				return true;
+			}
+			return false;
+		}
+		lastProcessedFrame = unityFrame;
+
+		CameraMotion::Frame raw{};
+		raw.position = rawPosition;
+		raw.rotation = rawRotation;
+		raw.fov = HOOK_CAST_CALL(float, Unity_get_fieldOfView)(baseCamera);
+		BaseCamera::CameraPosRotToLookAt(raw.position, raw.rotation, &raw.lookAt);
+
+		double timelineTime = 0.0;
+		const bool timelineValid = TryGetTimelineTime(&timelineTime);
+		CameraMotion::Frame motion{};
+		if (!CameraMotion::Tick(raw, timelineTime, timelineValid, &motion) || g_enable_free_camera) {
+			resolvedCameraMotionValid = false;
+			return false;
+		}
+
+		if (g_enable_camera_offset) {
+			motion.position.x += SCCamera::baseCamera.pos.x;
+			motion.position.y += SCCamera::baseCamera.pos.y;
+			motion.position.z += SCCamera::baseCamera.pos.z;
+			motion.lookAt.x += SCCamera::baseCamera.lookAt.x;
+			motion.lookAt.y += SCCamera::baseCamera.lookAt.y;
+			motion.lookAt.z += SCCamera::baseCamera.lookAt.z;
+			motion.fov += SCCamera::baseCamera.fov;
+		}
+
+		HOOK_CAST_CALL(void, Unity_set_position)(baseCameraTransform, motion.position);
+		if (g_enable_camera_offset) {
+			Vector3_t up{};
+			up.y = 1.0f;
+			HOOK_CAST_CALL(void, Unity_InternalLookAt)(baseCameraTransform, motion.lookAt, up);
+			motion.rotation = HOOK_CAST_CALL(Quaternion_t, Unity_get_rotation)(baseCameraTransform);
+		}
+		else {
+			HOOK_CAST_CALL(void, Unity_set_rotation)(baseCameraTransform, motion.rotation);
+		}
+		HOOK_CAST_CALL(void, Unity_set_fieldOfView)(baseCamera, motion.fov);
+
+		resolvedCameraMotion = motion;
+		resolvedCameraMotionValid = true;
+		if (resolvedFrame) *resolvedFrame = resolvedCameraMotion;
+		return true;
 	}
 
 	HOOK_ORIG_TYPE Unity_get_position_orig;
@@ -2790,14 +2933,12 @@ namespace
 		static Vector3_t lastAppliedPos{};
 
 		auto data = HOOK_CAST_CALL(Vector3_t, Unity_get_position)(_this);
-		if (_this != baseCameraTransform) {
-			return data;
-		}
-
-		if (lastTransformForOffset != _this) {
-			lastTransformForOffset = _this;
-			offsetPosValid = false;
-		}
+		if (_this == baseCameraTransform) {
+			if (CameraMotion::IsPlaybackActive()) offsetPosValid = false;
+			if (lastTransformForOffset != _this) {
+				lastTransformForOffset = _this;
+				offsetPosValid = false;
+			}
 
 		const bool offsetMode = !g_enable_free_camera && g_enable_camera_offset;
 		const bool posAlreadyOffset = offsetPosValid &&
@@ -2805,18 +2946,38 @@ namespace
 			std::abs(data.y - lastAppliedPos.y) < 0.0001f &&
 			std::abs(data.z - lastAppliedPos.z) < 0.0001f;
 
-		auto ret = Unity_get_rotation_hook(_this);
-		const auto basePos = offsetMode && posAlreadyOffset ? lastRawPos : data;
-		const auto baseRot = offsetMode && posAlreadyOffset ? lastRawRot : ret;
+			auto ret = HOOK_CAST_CALL(Quaternion_t, Unity_get_rotation)(_this);
+			if (guiStarting) {
+				if (!g_enable_free_camera && g_enable_camera_offset && posAlreadyOffset) {
+					SCGUIData::sysCamPos.x = lastRawPos.x;
+					SCGUIData::sysCamPos.y = lastRawPos.y;
+					SCGUIData::sysCamPos.z = lastRawPos.z;
 
-		if (guiStarting) {
-			SCGUIData::sysCamPos = basePos;
-			SCGUIData::sysCamRot = baseRot;
-			SCGUIData::updateSysCamLookAt();
-		}
-		if (g_enable_free_camera) {
-			SCCamera::baseCamera.updateOtherPos(&data);
-			Unity_set_position_hook(_this, data);
+					SCGUIData::sysCamRot.w = lastRawRot.w;
+					SCGUIData::sysCamRot.x = lastRawRot.x;
+					SCGUIData::sysCamRot.y = lastRawRot.y;
+					SCGUIData::sysCamRot.z = lastRawRot.z;
+				}
+				else {
+					SCGUIData::sysCamPos.x = data.x;
+					SCGUIData::sysCamPos.y = data.y;
+					SCGUIData::sysCamPos.z = data.z;
+
+					SCGUIData::sysCamRot.w = ret.w;
+					SCGUIData::sysCamRot.x = ret.x;
+					SCGUIData::sysCamRot.y = ret.y;
+					SCGUIData::sysCamRot.z = ret.z;
+				}
+				SCGUIData::updateSysCamLookAt();
+			}
+
+			const auto motionRawPosition = posAlreadyOffset ? lastRawPos : data;
+			const auto motionRawRotation = posAlreadyOffset ? lastRawRot : ret;
+			CameraMotion::Frame motion{};
+			const bool motionResolved = ProcessCameraMotionFrame(motionRawPosition, motionRawRotation, &motion);
+			if (g_enable_free_camera) {
+				SCCamera::baseCamera.updateOtherPos(&data);
+				Unity_set_position_hook(_this, data);
 
 			ret.w = 0;
 			ret.x = 0;
@@ -2824,17 +2985,36 @@ namespace
 			ret.z = 0;
 			Unity_set_rotation_hook(_this, ret);
 
-			static auto Vector3_klass = il2cpp_symbols::get_class("UnityEngine.CoreModule.dll", "UnityEngine", "Vector3");
-			Vector3_t* pos = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
-			Vector3_t* up = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
-			up->x = 0;
-			up->y = 1;
-			up->z = 0;
-			Unity_InternalLookAt_hook(_this, *pos, *up);
-		}
-		else if (offsetMode) {
-			Vector3_t baseLookAt{};
-			BaseCamera::CameraPosRotToLookAt(basePos, baseRot, &baseLookAt);
+				static auto Vector3_klass = il2cpp_symbols::get_class("UnityEngine.CoreModule.dll", "UnityEngine", "Vector3");
+				Vector3_t* pos = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
+				Vector3_t* up = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
+				up->x = 0;
+				up->y = 1;
+				up->z = 0;
+				Unity_InternalLookAt_hook(_this, *pos, *up);
+			}
+			else if (CameraMotion::IsPlaybackActive()) {
+				if (motionResolved) {
+					data = motion.position;
+					HOOK_CAST_CALL(void, Unity_set_position)(_this, data);
+
+					Vector3_t up{};
+					up.y = 1.0f;
+					HOOK_CAST_CALL(void, Unity_InternalLookAt)(_this, motion.lookAt, up);
+					// LookAt matches the working Free Camera path; restore exact recorded roll afterward.
+					HOOK_CAST_CALL(void, Unity_set_rotation)(_this, motion.rotation);
+				}
+			}
+			else if (g_enable_camera_offset) {
+				Vector3_t basePos = data;
+				Quaternion_t baseRot = ret;
+				if (posAlreadyOffset) {
+					basePos = lastRawPos;
+					baseRot = lastRawRot;
+				}
+
+				Vector3_t baseLookAt{};
+				BaseCamera::CameraPosRotToLookAt(basePos, baseRot, &baseLookAt);
 
 			const Vector3_t finalPos{
 				basePos.x + SCCamera::baseCamera.pos.x,
@@ -3411,6 +3591,14 @@ namespace
 			"PRISM.Legacy.dll", "PRISM",
 			"TimelineController", "SetLyric", 1
 		);
+		auto TimelineController_get_time_addr = il2cpp_symbols::get_method_pointer(
+			"PRISM.Legacy.dll", "PRISM",
+			"TimelineController", "get_time", 0
+		);
+		auto TimelineController_Play_addr = il2cpp_symbols::get_method_pointer(
+			"PRISM.Legacy.dll", "PRISM",
+			"TimelineController", "Play", 0
+		);
 
 		auto get_baseCamera_addr = il2cpp_symbols::get_method_pointer(
 			"PRISM.Legacy.dll", "PRISM",
@@ -3431,6 +3619,9 @@ namespace
 		auto Unity_set_farClipPlane_addr = il2cpp_symbols_logged::get_method_pointer("UnityEngine.CoreModule.dll", "UnityEngine", "Camera", "set_farClipPlane", 1);
 		auto Unity_get_rotation_addr = il2cpp_symbols_logged::get_method_pointer("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_rotation", 0);
 		auto Unity_set_rotation_addr = il2cpp_symbols_logged::get_method_pointer("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "set_rotation", 1);
+		Unity_Time_get_frameCount = reinterpret_cast<decltype(Unity_Time_get_frameCount)>(
+			il2cpp_symbols_logged::get_method_pointer(
+				"UnityEngine.CoreModule.dll", "UnityEngine", "Time", "get_frameCount", 0));
 
 		auto InvokeMoveNext_addr = il2cpp_symbols::get_method_pointer(
 			"UnityEngine.CoreModule.dll", "UnityEngine",
@@ -3693,6 +3884,8 @@ namespace
 		ADD_HOOK(AssetBundle_LoadAsset, "AssetBundle_LoadAsset at %p");
 		ADD_HOOK(LiveMVOverlayView_UpdateLyrics, "LiveMVOverlayView_UpdateLyrics at %p");
 		ADD_HOOK(TimelineController_SetLyric, "TimelineController_SetLyric at %p");
+		ADD_HOOK(TimelineController_Play, "TimelineController_Play at %p");
+		ADD_HOOK(TimelineController_get_time, "TimelineController_get_time at %p");
 		ADD_HOOK(get_baseCamera, "get_baseCamera at %p");
 		ADD_HOOK(Unity_get_position, "Unity_get_position at %p");
 		ADD_HOOK(Unity_set_position, "Unity_set_position at %p");
