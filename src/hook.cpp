@@ -2696,41 +2696,25 @@ namespace
 			std::abs(origFov - lastAppliedFov) < 0.0001f;
 		const auto baseFov = fovAlreadyOffset ? lastRawFov : origFov;
 
-			if (guiStarting) {
-				float baseFov = origFov;
-				if (!g_enable_free_camera && g_enable_camera_offset && offsetFovValid) {
-					auto diff = origFov - lastAppliedFov;
-					if (diff < 0.0f) diff = -diff;
-					if (diff < 0.0001f) {
-						baseFov = lastRawFov;
-					}
-				}
-				SCGUIData::sysCamFov = baseFov;
+		if (guiStarting) {
+			SCGUIData::sysCamFov = offsetMode ? baseFov : origFov;
+		}
+		if (g_enable_free_camera) {
+			const auto fov = SCCamera::baseCamera.fov;
+			Unity_set_fieldOfView_hook(_this, fov);
+			return fov;
+		}
+		if (CameraMotion::IsPlaybackActive()) {
+			offsetFovValid = false;
+			if (resolvedCameraMotionValid) {
+				HOOK_CAST_CALL(void, Unity_set_fieldOfView)(_this, resolvedCameraMotion.fov);
+				return resolvedCameraMotion.fov;
 			}
-			if (g_enable_free_camera) {
-				const auto fov = SCCamera::baseCamera.fov;
-				Unity_set_fieldOfView_hook(_this, fov);
-				return fov;
-			}
-			if (CameraMotion::IsPlaybackActive()) {
-				offsetFovValid = false;
-				if (resolvedCameraMotionValid) {
-					HOOK_CAST_CALL(void, Unity_set_fieldOfView)(_this, resolvedCameraMotion.fov);
-					return resolvedCameraMotion.fov;
-				}
-				return origFov;
-			}
-			if (g_enable_camera_offset) {
-				float baseFov = origFov;
-				if (offsetFovValid) {
-					auto diff = origFov - lastAppliedFov;
-					if (diff < 0.0f) diff = -diff;
-					if (diff < 0.0001f) {
-						baseFov = lastRawFov;
-					}
-				}
-				const auto fov = baseFov + SCCamera::baseCamera.fov;
-				Unity_set_fieldOfView_hook(_this, fov);
+			return origFov;
+		}
+		if (offsetMode) {
+			const auto fov = baseFov + SCCamera::baseCamera.fov;
+			Unity_set_fieldOfView_hook(_this, fov);
 
 			offsetFovValid = true;
 			lastRawFov = baseFov;
@@ -2933,12 +2917,15 @@ namespace
 		static Vector3_t lastAppliedPos{};
 
 		auto data = HOOK_CAST_CALL(Vector3_t, Unity_get_position)(_this);
-		if (_this == baseCameraTransform) {
-			if (CameraMotion::IsPlaybackActive()) offsetPosValid = false;
-			if (lastTransformForOffset != _this) {
-				lastTransformForOffset = _this;
-				offsetPosValid = false;
-			}
+		if (_this != baseCameraTransform) {
+			return data;
+		}
+
+		if (CameraMotion::IsPlaybackActive()) offsetPosValid = false;
+		if (lastTransformForOffset != _this) {
+			lastTransformForOffset = _this;
+			offsetPosValid = false;
+		}
 
 		const bool offsetMode = !g_enable_free_camera && g_enable_camera_offset;
 		const bool posAlreadyOffset = offsetPosValid &&
@@ -2946,38 +2933,21 @@ namespace
 			std::abs(data.y - lastAppliedPos.y) < 0.0001f &&
 			std::abs(data.z - lastAppliedPos.z) < 0.0001f;
 
-			auto ret = HOOK_CAST_CALL(Quaternion_t, Unity_get_rotation)(_this);
-			if (guiStarting) {
-				if (!g_enable_free_camera && g_enable_camera_offset && posAlreadyOffset) {
-					SCGUIData::sysCamPos.x = lastRawPos.x;
-					SCGUIData::sysCamPos.y = lastRawPos.y;
-					SCGUIData::sysCamPos.z = lastRawPos.z;
+		auto ret = HOOK_CAST_CALL(Quaternion_t, Unity_get_rotation)(_this);
+		const auto basePos = posAlreadyOffset ? lastRawPos : data;
+		const auto baseRot = posAlreadyOffset ? lastRawRot : ret;
 
-					SCGUIData::sysCamRot.w = lastRawRot.w;
-					SCGUIData::sysCamRot.x = lastRawRot.x;
-					SCGUIData::sysCamRot.y = lastRawRot.y;
-					SCGUIData::sysCamRot.z = lastRawRot.z;
-				}
-				else {
-					SCGUIData::sysCamPos.x = data.x;
-					SCGUIData::sysCamPos.y = data.y;
-					SCGUIData::sysCamPos.z = data.z;
+		if (guiStarting) {
+			SCGUIData::sysCamPos = basePos;
+			SCGUIData::sysCamRot = baseRot;
+			SCGUIData::updateSysCamLookAt();
+		}
 
-					SCGUIData::sysCamRot.w = ret.w;
-					SCGUIData::sysCamRot.x = ret.x;
-					SCGUIData::sysCamRot.y = ret.y;
-					SCGUIData::sysCamRot.z = ret.z;
-				}
-				SCGUIData::updateSysCamLookAt();
-			}
-
-			const auto motionRawPosition = posAlreadyOffset ? lastRawPos : data;
-			const auto motionRawRotation = posAlreadyOffset ? lastRawRot : ret;
-			CameraMotion::Frame motion{};
-			const bool motionResolved = ProcessCameraMotionFrame(motionRawPosition, motionRawRotation, &motion);
-			if (g_enable_free_camera) {
-				SCCamera::baseCamera.updateOtherPos(&data);
-				Unity_set_position_hook(_this, data);
+		CameraMotion::Frame motion{};
+		const bool motionResolved = ProcessCameraMotionFrame(basePos, baseRot, &motion);
+		if (g_enable_free_camera) {
+			SCCamera::baseCamera.updateOtherPos(&data);
+			Unity_set_position_hook(_this, data);
 
 			ret.w = 0;
 			ret.x = 0;
@@ -2985,36 +2955,29 @@ namespace
 			ret.z = 0;
 			Unity_set_rotation_hook(_this, ret);
 
-				static auto Vector3_klass = il2cpp_symbols::get_class("UnityEngine.CoreModule.dll", "UnityEngine", "Vector3");
-				Vector3_t* pos = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
-				Vector3_t* up = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
-				up->x = 0;
-				up->y = 1;
-				up->z = 0;
-				Unity_InternalLookAt_hook(_this, *pos, *up);
-			}
-			else if (CameraMotion::IsPlaybackActive()) {
-				if (motionResolved) {
-					data = motion.position;
-					HOOK_CAST_CALL(void, Unity_set_position)(_this, data);
+			static auto Vector3_klass = il2cpp_symbols::get_class("UnityEngine.CoreModule.dll", "UnityEngine", "Vector3");
+			Vector3_t* pos = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
+			Vector3_t* up = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
+			up->x = 0;
+			up->y = 1;
+			up->z = 0;
+			Unity_InternalLookAt_hook(_this, *pos, *up);
+		}
+		else if (CameraMotion::IsPlaybackActive()) {
+			if (motionResolved) {
+				data = motion.position;
+				HOOK_CAST_CALL(void, Unity_set_position)(_this, data);
 
-					Vector3_t up{};
-					up.y = 1.0f;
-					HOOK_CAST_CALL(void, Unity_InternalLookAt)(_this, motion.lookAt, up);
-					// LookAt matches the working Free Camera path; restore exact recorded roll afterward.
-					HOOK_CAST_CALL(void, Unity_set_rotation)(_this, motion.rotation);
-				}
+				Vector3_t up{};
+				up.y = 1.0f;
+				HOOK_CAST_CALL(void, Unity_InternalLookAt)(_this, motion.lookAt, up);
+				// LookAt matches the working Free Camera path; restore exact recorded roll afterward.
+				HOOK_CAST_CALL(void, Unity_set_rotation)(_this, motion.rotation);
 			}
-			else if (g_enable_camera_offset) {
-				Vector3_t basePos = data;
-				Quaternion_t baseRot = ret;
-				if (posAlreadyOffset) {
-					basePos = lastRawPos;
-					baseRot = lastRawRot;
-				}
-
-				Vector3_t baseLookAt{};
-				BaseCamera::CameraPosRotToLookAt(basePos, baseRot, &baseLookAt);
+		}
+		else if (offsetMode) {
+			Vector3_t baseLookAt{};
+			BaseCamera::CameraPosRotToLookAt(basePos, baseRot, &baseLookAt);
 
 			const Vector3_t finalPos{
 				basePos.x + SCCamera::baseCamera.pos.x,
