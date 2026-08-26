@@ -17,6 +17,8 @@ namespace CameraMotion {
 		Quaternion_t rotation{};
 		float fov = 0.0f;
 		float dofFocusDistance = std::numeric_limits<float>::quiet_NaN();
+		float dofAperture = std::numeric_limits<float>::quiet_NaN();
+		float dofFocalLength = std::numeric_limits<float>::quiet_NaN();
 	};
 
 	enum class Mode {
@@ -57,7 +59,7 @@ namespace CameraMotion {
 	bool IsActive();
 	bool IsCapturing();
 	bool IsPlaybackActive();
-	void UpdateCapturedDoFFocusDistance(float value);
+	void UpdateCapturedDoF(float focusDistance, float aperture, float focalLength);
 	const char* ModeName(Mode mode);
 
 	bool InspectPayload(const std::string& payload, ClipInfo* info, std::string* error);

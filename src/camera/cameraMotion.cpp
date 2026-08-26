@@ -20,10 +20,12 @@ namespace CameraMotion {
 		constexpr size_t ReservedFrameCount = FramesPerSecond * 60 * 5;
 		constexpr uint32_t MaximumFrameCount = FramesPerSecond * 60 * 60;
 		constexpr double MaximumDurationSeconds = 60.0 * 60.0;
-		constexpr size_t MaximumPayloadSize = static_cast<size_t>(MaximumFrameCount) * 256 + 128;
-		constexpr size_t SerializedValuesPerFrame = 12;
+		constexpr size_t MaximumPayloadSize = static_cast<size_t>(MaximumFrameCount) * 320 + 128;
+		constexpr size_t SerializedValuesPerFrame = 14;
+		constexpr size_t PreviousSCSPCM4ValuesPerFrame = 12;
 		constexpr size_t LegacySerializedValuesPerFrame = 11;
-		// SCSPCM4 frame lines: [time, pos x/y/z, lookAt x/y/z, rotation x/y/z/w, fov, dof focus distance]
+		// SCSPCM4 frame lines: [time, pos x/y/z, lookAt x/y/z, rotation x/y/z/w,
+		// fov, dof focus distance/aperture/focal length]
 
 		static_assert(sizeof(Frame) == sizeof(float) * SerializedValuesPerFrame);
 		static_assert(std::is_trivially_copyable_v<Frame>);
@@ -125,7 +127,7 @@ namespace CameraMotion {
 				sample->time = legacyTime;
 			}
 
-			const auto valueCount = hasDoF ? SerializedValuesPerFrame : LegacySerializedValuesPerFrame;
+			const auto valueCount = hasDoF ? PreviousSCSPCM4ValuesPerFrame : LegacySerializedValuesPerFrame;
 			for (size_t i = 0; i < valueCount; ++i) {
 				if (timestamped || i > 0) {
 					if (cursor == end || *cursor != ',') return false;
@@ -136,6 +138,17 @@ namespace CameraMotion {
 				if (result.ec != std::errc{} || result.ptr == cursor || !std::isfinite(values[i])) return false;
 				cursor = result.ptr;
 			}
+			bool hasCompleteDoFSet = false;
+			if (hasDoF && cursor != end) {
+				for (size_t i = PreviousSCSPCM4ValuesPerFrame; i < SerializedValuesPerFrame; ++i) {
+					if (cursor == end || *cursor != ',') return false;
+					++cursor;
+					const auto result = std::from_chars(cursor, end, values[i], std::chars_format::general);
+					if (result.ec != std::errc{} || result.ptr == cursor || !std::isfinite(values[i])) return false;
+					cursor = result.ptr;
+				}
+				hasCompleteDoFSet = true;
+			}
 			if (cursor != end) return false;
 
 			sample->frame.position = { values[0], values[1], values[2] };
@@ -143,6 +156,10 @@ namespace CameraMotion {
 			sample->frame.rotation = { values[6], values[7], values[8], values[9] };
 			sample->frame.fov = values[10];
 			if (hasDoF) sample->frame.dofFocusDistance = values[11];
+			if (hasCompleteDoFSet) {
+				sample->frame.dofAperture = values[12];
+				sample->frame.dofFocalLength = values[13];
+			}
 			return true;
 		}
 
@@ -210,6 +227,12 @@ namespace CameraMotion {
 			if (std::isfinite(lhs.frame.dofFocusDistance) && std::isfinite(rhs.frame.dofFocusDistance)) {
 				result.dofFocusDistance = Lerp(lhs.frame.dofFocusDistance, rhs.frame.dofFocusDistance, alpha);
 			}
+			if (std::isfinite(lhs.frame.dofAperture) && std::isfinite(rhs.frame.dofAperture)) {
+				result.dofAperture = Lerp(lhs.frame.dofAperture, rhs.frame.dofAperture, alpha);
+			}
+			if (std::isfinite(lhs.frame.dofFocalLength) && std::isfinite(rhs.frame.dofFocalLength)) {
+				result.dofFocalLength = Lerp(lhs.frame.dofFocalLength, rhs.frame.dofFocalLength, alpha);
+			}
 			return result;
 		}
 
@@ -237,7 +260,7 @@ namespace CameraMotion {
 			}
 
 			payload->clear();
-			payload->reserve(frames.size() * 160 + 64);
+			payload->reserve(frames.size() * 192 + 64);
 			payload->append("{\"format\":\"");
 			payload->append(PayloadFormat);
 			payload->append("\",\"fps\":");
@@ -252,7 +275,7 @@ namespace CameraMotion {
 					frame.position.x, frame.position.y, frame.position.z,
 					frame.lookAt.x, frame.lookAt.y, frame.lookAt.z,
 					frame.rotation.x, frame.rotation.y, frame.rotation.z, frame.rotation.w,
-					frame.fov, frame.dofFocusDistance,
+					frame.fov, frame.dofFocusDistance, frame.dofAperture, frame.dofFocalLength,
 				};
 				payload->push_back('[');
 				if (!AppendDouble(payload, sample.time)) {
@@ -594,11 +617,14 @@ namespace CameraMotion {
 		return mode == Mode::Playing || mode == Mode::Holding;
 	}
 
-	void UpdateCapturedDoFFocusDistance(float value) {
-		if (!std::isfinite(value)) return;
+	void UpdateCapturedDoF(float focusDistance, float aperture, float focalLength) {
+		if (!std::isfinite(focusDistance) || !std::isfinite(aperture) || !std::isfinite(focalLength)) return;
 		std::scoped_lock lock(stateMutex);
 		if (mode == Mode::Recording && !capturedFrames.empty()) {
-			capturedFrames.back().frame.dofFocusDistance = value;
+			auto& frame = capturedFrames.back().frame;
+			frame.dofFocusDistance = focusDistance;
+			frame.dofAperture = aperture;
+			frame.dofFocalLength = focalLength;
 		}
 	}
 
