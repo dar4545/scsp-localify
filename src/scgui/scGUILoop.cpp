@@ -778,6 +778,8 @@ namespace SCGUILoop {
 
 			if (ImGui::CollapsingHeader("Camera Info", ImGuiTreeNodeFlags_DefaultOpen)) {
 				ImGui::InputFloat("Game Camera FOV", &SCGUIData::sysCamFov, 0.0f, 0.0f, "%.3f", ImGuiInputTextFlags_ReadOnly);
+				auto gameDoF = GetGameDoFFocusDistance();
+				ImGui::InputFloat("Game DoF", &gameDoF, 0.0f, 0.0f, "%.3f", ImGuiInputTextFlags_ReadOnly);
 				ImGui::InputFloat3("Game Camera Pos (x, y, z)", &SCGUIData::sysCamPos.x, "%.3f", ImGuiInputTextFlags_ReadOnly);
 				ImGui::InputFloat3("Game Camera LookAt (x, y, z)", &SCGUIData::sysCamLookAt.x, "%.3f", ImGuiInputTextFlags_ReadOnly);
 				float cameraRotationWxyz[] = {

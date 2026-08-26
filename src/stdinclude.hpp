@@ -100,6 +100,7 @@ extern std::vector<std::function<bool()>> mainThreadTasks;
 
 bool WriteClipboard(std::string& text);
 bool ReadClipboard(std::string* text);
+float GetGameDoFFocusDistance();
 
 struct LocalTransform {
 	const Il2CppObject* transform{};

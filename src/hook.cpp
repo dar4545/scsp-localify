@@ -1,4 +1,5 @@
 #include <stdinclude.hpp>
+#include <atomic>
 #include <cmath>
 #include <unordered_set>
 #include <ranges>
@@ -1938,6 +1939,24 @@ namespace
 		return HOOK_CAST_CALL(void*, DepthOfFieldClip_CreatePlayable)(retstr, _this, graph, go, mtd);
 	}
 
+	// ponytail: latest URP camera wins; identify the MV camera only if another camera makes this ambiguous.
+	std::atomic<float> gameDoFFocusDistance{};
+	HOOK_ORIG_TYPE Unity_DepthOfField_IsActive_orig;
+	bool Unity_DepthOfField_IsActive_hook(void* _this) {
+		const auto active = HOOK_CAST_CALL(bool, Unity_DepthOfField_IsActive)(_this);
+
+		static auto depthOfFieldClass = il2cpp_symbols::get_class(
+			"Unity.RenderPipelines.Universal.Runtime.dll", "UnityEngine.Rendering.Universal", "DepthOfField");
+		static auto focusDistanceField = il2cpp_class_get_field_from_name(depthOfFieldClass, "focusDistance");
+		auto focusDistance = static_cast<Il2CppObject*>(il2cpp_field_get_value_object(focusDistanceField, _this));
+		if (focusDistance) {
+			static auto valueField = il2cpp_class_get_field_from_name(il2cpp_object_get_class(focusDistance), "m_Value");
+			gameDoFFocusDistance.store(il2cpp_symbols::read_field<float>(focusDistance, valueField), std::memory_order_relaxed);
+		}
+
+		return active;
+	}
+
 	// obsolete hook removed
 	// HDR Live
 	//HOOK_ORIG_TYPE PostProcess_DepthOfFieldClip_CreatePlayable_orig;
@@ -3600,6 +3619,10 @@ namespace
 			"PRISM.Legacy.dll", "PRISM",
 			"DepthOfFieldClip", "CreatePlayable", 2
 		);
+		auto Unity_DepthOfField_IsActive_addr = il2cpp_symbols::get_method_pointer(
+			"Unity.RenderPipelines.Universal.Runtime.dll", "UnityEngine.Rendering.Universal",
+			"DepthOfField", "IsActive", 0
+		);
 
 		/*auto PostProcess_DepthOfFieldClip_CreatePlayable_addr = il2cpp_symbols::get_method_pointer(
 			"PRISM.Legacy.dll", "UnityEngine.Rendering.Universal.PostProcess",
@@ -3871,6 +3894,7 @@ namespace
 		ADD_HOOK(InvokeMoveNext, "InvokeMoveNext at %p");
 		// ADD_HOOK(Live_SetEnableDepthOfField, "Live_SetEnableDepthOfField at %p");
 		ADD_HOOK(DepthOfFieldClip_CreatePlayable, "DepthOfFieldClip_CreatePlayable at %p");
+		ADD_HOOK(Unity_DepthOfField_IsActive, "Unity_DepthOfField_IsActive at %p");
 		//ADD_HOOK(PostProcess_DepthOfFieldClip_CreatePlayable, "PostProcess_DepthOfFieldClip_CreatePlayable at %p");
 		// ADD_HOOK(Live_Update, "Live_Update at %p");
 		//ADD_HOOK(LiveCostumeChangeView_setTryOnMode, "LiveCostumeChangeView_setTryOnMode at %p");
@@ -3935,6 +3959,11 @@ namespace
 		const auto gameVersionInfo = getGameVersions();
 		wprintf(L"Plugin Loaded - Game Version: %ls, Resource Version: %ls\n", gameVersionInfo.gameVersion.c_str(), gameVersionInfo.resourceVersion.c_str());
 	}
+}
+
+float GetGameDoFFocusDistance()
+{
+	return gameDoFFocusDistance.load(std::memory_order_relaxed);
 }
 
 void uninit_hook()
