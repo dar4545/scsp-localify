@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 #include <il2cpp/il2cpp_symbols.hpp>
@@ -15,6 +16,7 @@ namespace CameraMotion {
 		Vector3_t lookAt{};
 		Quaternion_t rotation{};
 		float fov = 0.0f;
+		float dofFocusDistance = std::numeric_limits<float>::quiet_NaN();
 	};
 
 	enum class Mode {
@@ -55,6 +57,7 @@ namespace CameraMotion {
 	bool IsActive();
 	bool IsCapturing();
 	bool IsPlaybackActive();
+	void UpdateCapturedDoFFocusDistance(float value);
 	const char* ModeName(Mode mode);
 
 	bool InspectPayload(const std::string& payload, ClipInfo* info, std::string* error);

@@ -14,16 +14,18 @@
 
 namespace CameraMotion {
 	namespace {
-		constexpr char PayloadFormat[] = "SCSPCM3";
+		constexpr char PayloadFormat[] = "SCSPCM4";
+		constexpr char PreviousPayloadFormat[] = "SCSPCM3";
 		constexpr char LegacyPayloadFormat[] = "SCSPCM2";
 		constexpr size_t ReservedFrameCount = FramesPerSecond * 60 * 5;
 		constexpr uint32_t MaximumFrameCount = FramesPerSecond * 60 * 60;
 		constexpr double MaximumDurationSeconds = 60.0 * 60.0;
 		constexpr size_t MaximumPayloadSize = static_cast<size_t>(MaximumFrameCount) * 256 + 128;
-		constexpr size_t PoseValuesPerFrame = 11;
-		// SCSPCM3 frame lines: [time, pos x/y/z, lookAt x/y/z, rotation x/y/z/w, fov]
+		constexpr size_t SerializedValuesPerFrame = 12;
+		constexpr size_t LegacySerializedValuesPerFrame = 11;
+		// SCSPCM4 frame lines: [time, pos x/y/z, lookAt x/y/z, rotation x/y/z/w, fov, dof focus distance]
 
-		static_assert(sizeof(Frame) == sizeof(float) * 11);
+		static_assert(sizeof(Frame) == sizeof(float) * SerializedValuesPerFrame);
 		static_assert(std::is_trivially_copyable_v<Frame>);
 
 		struct Sample {
@@ -106,11 +108,12 @@ namespace CameraMotion {
 			return true;
 		}
 
-		bool ParseSampleLine(std::string_view line, bool timestamped, double legacyTime, Sample* sample) {
+		bool ParseSampleLine(std::string_view line, bool timestamped, bool hasDoF,
+			double legacyTime, Sample* sample) {
 			if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
 			if (line.size() < 2 || line.front() != '[' || line.back() != ']') return false;
 
-			float values[PoseValuesPerFrame]{};
+			float values[SerializedValuesPerFrame]{};
 			const char* cursor = line.data() + 1;
 			const char* end = line.data() + line.size() - 1;
 			if (timestamped) {
@@ -122,7 +125,8 @@ namespace CameraMotion {
 				sample->time = legacyTime;
 			}
 
-			for (size_t i = 0; i < PoseValuesPerFrame; ++i) {
+			const auto valueCount = hasDoF ? SerializedValuesPerFrame : LegacySerializedValuesPerFrame;
+			for (size_t i = 0; i < valueCount; ++i) {
 				if (timestamped || i > 0) {
 					if (cursor == end || *cursor != ',') return false;
 					++cursor;
@@ -138,6 +142,7 @@ namespace CameraMotion {
 			sample->frame.lookAt = { values[3], values[4], values[5] };
 			sample->frame.rotation = { values[6], values[7], values[8], values[9] };
 			sample->frame.fov = values[10];
+			if (hasDoF) sample->frame.dofFocusDistance = values[11];
 			return true;
 		}
 
@@ -202,6 +207,9 @@ namespace CameraMotion {
 			result.lookAt = Lerp(lhs.frame.lookAt, rhs.frame.lookAt, alpha);
 			result.rotation = Slerp(lhs.frame.rotation, rhs.frame.rotation, alpha);
 			result.fov = Lerp(lhs.frame.fov, rhs.frame.fov, alpha);
+			if (std::isfinite(lhs.frame.dofFocusDistance) && std::isfinite(rhs.frame.dofFocusDistance)) {
+				result.dofFocusDistance = Lerp(lhs.frame.dofFocusDistance, rhs.frame.dofFocusDistance, alpha);
+			}
 			return result;
 		}
 
@@ -240,11 +248,11 @@ namespace CameraMotion {
 
 			for (const auto& sample : frames) {
 				const auto& frame = sample.frame;
-				const float values[PoseValuesPerFrame] = {
+				const float values[SerializedValuesPerFrame] = {
 					frame.position.x, frame.position.y, frame.position.z,
 					frame.lookAt.x, frame.lookAt.y, frame.lookAt.z,
 					frame.rotation.x, frame.rotation.y, frame.rotation.z, frame.rotation.w,
-					frame.fov,
+					frame.fov, frame.dofFocusDistance,
 				};
 				payload->push_back('[');
 				if (!AppendDouble(payload, sample.time)) {
@@ -252,7 +260,7 @@ namespace CameraMotion {
 					SetError(error, "Camera motion contains an invalid timeline timestamp.");
 					return false;
 				}
-				for (size_t i = 0; i < PoseValuesPerFrame; ++i) {
+				for (size_t i = 0; i < SerializedValuesPerFrame; ++i) {
 					payload->push_back(',');
 					if (!AppendFloat(payload, values[i])) {
 						payload->clear();
@@ -288,7 +296,8 @@ namespace CameraMotion {
 			}
 			const auto format = std::string_view(
 				header["format"].GetString(), header["format"].GetStringLength());
-			const bool timestamped = format == PayloadFormat;
+			const bool hasDoF = format == PayloadFormat;
+			const bool timestamped = hasDoF || format == PreviousPayloadFormat;
 			if (!timestamped && format != LegacyPayloadFormat) {
 				SetError(error, "Unsupported camera-motion JSONL format.");
 				return false;
@@ -315,7 +324,7 @@ namespace CameraMotion {
 					Sample sample{};
 					const auto legacyTime = static_cast<double>(frames->size()) / FramesPerSecond;
 					if (frames->size() >= expectedFrameCount ||
-						!ParseSampleLine(line, timestamped, legacyTime, &sample) ||
+						!ParseSampleLine(line, timestamped, hasDoF, legacyTime, &sample) ||
 						sample.time < 0.0 || sample.time > MaximumDurationSeconds ||
 						(!frames->empty() && sample.time <= frames->back().time)) {
 						frames->clear();
@@ -583,6 +592,14 @@ namespace CameraMotion {
 	bool IsPlaybackActive() {
 		std::scoped_lock lock(stateMutex);
 		return mode == Mode::Playing || mode == Mode::Holding;
+	}
+
+	void UpdateCapturedDoFFocusDistance(float value) {
+		if (!std::isfinite(value)) return;
+		std::scoped_lock lock(stateMutex);
+		if (mode == Mode::Recording && !capturedFrames.empty()) {
+			capturedFrames.back().frame.dofFocusDistance = value;
+		}
 	}
 
 	const char* ModeName(Mode value) {

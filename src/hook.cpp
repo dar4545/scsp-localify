@@ -1939,22 +1939,30 @@ namespace
 		return HOOK_CAST_CALL(void*, DepthOfFieldClip_CreatePlayable)(retstr, _this, graph, go, mtd);
 	}
 
+	CameraMotion::Frame resolvedCameraMotion{};
+	bool resolvedCameraMotionValid = false;
+
 	// ponytail: latest URP camera wins; identify the MV camera only if another camera makes this ambiguous.
 	std::atomic<float> gameDoFFocusDistance{};
 	HOOK_ORIG_TYPE Unity_DepthOfField_IsActive_orig;
 	bool Unity_DepthOfField_IsActive_hook(void* _this) {
-		const auto active = HOOK_CAST_CALL(bool, Unity_DepthOfField_IsActive)(_this);
-
 		static auto depthOfFieldClass = il2cpp_symbols::get_class(
 			"Unity.RenderPipelines.Universal.Runtime.dll", "UnityEngine.Rendering.Universal", "DepthOfField");
 		static auto focusDistanceField = il2cpp_class_get_field_from_name(depthOfFieldClass, "focusDistance");
 		auto focusDistance = static_cast<Il2CppObject*>(il2cpp_field_get_value_object(focusDistanceField, _this));
 		if (focusDistance) {
 			static auto valueField = il2cpp_class_get_field_from_name(il2cpp_object_get_class(focusDistance), "m_Value");
-			gameDoFFocusDistance.store(il2cpp_symbols::read_field<float>(focusDistance, valueField), std::memory_order_relaxed);
+			auto value = il2cpp_symbols::read_field<float>(focusDistance, valueField);
+			CameraMotion::UpdateCapturedDoFFocusDistance(value);
+			if (CameraMotion::IsPlaybackActive() && resolvedCameraMotionValid &&
+				std::isfinite(resolvedCameraMotion.dofFocusDistance)) {
+				value = resolvedCameraMotion.dofFocusDistance;
+				il2cpp_symbols::write_field(focusDistance, valueField, value);
+			}
+			gameDoFFocusDistance.store(value, std::memory_order_relaxed);
 		}
 
-		return active;
+		return HOOK_CAST_CALL(bool, Unity_DepthOfField_IsActive)(_this);
 	}
 
 	// obsolete hook removed
@@ -2682,9 +2690,6 @@ namespace
 
 	void* baseCameraTransform = nullptr;
 	void* baseCamera = nullptr;
-	CameraMotion::Frame resolvedCameraMotion{};
-	bool resolvedCameraMotionValid = false;
-
 	HOOK_ORIG_TYPE Unity_set_fieldOfView_orig;
 	void Unity_set_fieldOfView_hook(void* _this, float single) {
 		if (_this == baseCamera && CameraMotion::IsPlaybackActive() &&
@@ -2889,6 +2894,7 @@ namespace
 		raw.position = rawPosition;
 		raw.rotation = rawRotation;
 		raw.fov = HOOK_CAST_CALL(float, Unity_get_fieldOfView)(baseCamera);
+		raw.dofFocusDistance = GetGameDoFFocusDistance();
 		BaseCamera::CameraPosRotToLookAt(raw.position, raw.rotation, &raw.lookAt);
 
 		double timelineTime = 0.0;
