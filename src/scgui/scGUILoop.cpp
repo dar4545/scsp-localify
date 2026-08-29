@@ -3,6 +3,7 @@
 #include "scgui/scGUIData.hpp"
 #include "scgui/scGUIAction.hpp"
 #include "camera/cameraMotion.hpp"
+#include <algorithm>
 #include <rapidjson/document.h>
 #include <rapidjson/writer.h>
 #include <rapidjson/stringbuffer.h>
@@ -200,6 +201,7 @@ namespace SCGUILoop {
 	static std::vector<CameraMotionSlot> cameraMotionSlots(1);
 	static int capturingCameraMotionSlot = -1;
 	static int loadedCameraMotionSlot = -1;
+	static int cameraMotionOffsetFrames = 0;
 
 	// call ShowMessageBox(...) function instead of setting this varaible directly
 	std::string ___messageBoxContent{};
@@ -494,10 +496,6 @@ namespace SCGUILoop {
 
 		auto status = CameraMotion::GetStatus();
 		ImGui::Text("Status: %s", CameraMotion::ModeName(status.mode));
-		if (status.mode != CameraMotion::Mode::Idle) {
-			ImGui::TextDisabled("Active-camera samples since arm: %llu",
-				static_cast<unsigned long long>(status.sampleCount));
-		}
 		if (status.mode == CameraMotion::Mode::CaptureArmed) {
 			ImGui::SameLine();
 			ImGui::TextDisabled(status.entryMarkerDetected
@@ -511,9 +509,14 @@ namespace SCGUILoop {
 		}
 		else if (status.mode == CameraMotion::Mode::LoadArmed) {
 			ImGui::SameLine();
-			ImGui::TextDisabled(status.entryMarkerDetected
-				? "(MV entry detected; waiting to align on camera frame 1)"
-				: "(waiting for MV entry marker)");
+			if (status.playbackStartScheduled) {
+				ImGui::TextDisabled("(waiting for start offset)");
+			}
+			else {
+				ImGui::TextDisabled(status.entryMarkerDetected
+					? "(MV entry detected; waiting to align on camera frame 1)"
+					: "(waiting for MV entry marker)");
+			}
 		}
 		else if (status.mode == CameraMotion::Mode::Playing || status.mode == CameraMotion::Mode::Holding) {
 			ImGui::SameLine();
@@ -521,8 +524,18 @@ namespace SCGUILoop {
 				status.frameCount, status.timeSeconds, status.durationSeconds);
 		}
 
+		ImGui::SetNextItemWidth(inputFloatWidth);
+		ImGui::InputInt("##CameraMotionOffset", &cameraMotionOffsetFrames, 1, 10);
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - inputFloatWidth - 1.0f);
+		ImGui::SliderInt("Offset##CameraMotion", &cameraMotionOffsetFrames,
+			CameraMotion::MinimumStartOffsetFrames, CameraMotion::MaximumStartOffsetFrames,
+			"%d frames", ImGuiSliderFlags_AlwaysClamp);
+		cameraMotionOffsetFrames = std::clamp(cameraMotionOffsetFrames,
+			CameraMotion::MinimumStartOffsetFrames, CameraMotion::MaximumStartOffsetFrames);
+
 		if (status.mode != CameraMotion::Mode::Idle) {
-			if (ImGui::Button("Unlock / Cancel##CameraMotion")) {
+			if (ImGui::Button("Unload##CameraMotion")) {
 				CameraMotion::Unlock();
 				capturingCameraMotionSlot = -1;
 				loadedCameraMotionSlot = -1;
@@ -617,7 +630,7 @@ namespace SCGUILoop {
 			if (ImGui::Button("Load")) {
 				std::string error;
 				CameraMotion::ClipInfo info{};
-				if (CameraMotion::ArmLoad(slot.payload, &info, &error)) {
+				if (CameraMotion::ArmLoad(slot.payload, cameraMotionOffsetFrames, &info, &error)) {
 					slot.info = info;
 					capturingCameraMotionSlot = -1;
 					loadedCameraMotionSlot = i;

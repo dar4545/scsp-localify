@@ -10,6 +10,8 @@
 namespace CameraMotion {
 
 	constexpr uint16_t FramesPerSecond = 60;
+	constexpr int MinimumStartOffsetFrames = -300;
+	constexpr int MaximumStartOffsetFrames = 300;
 
 	struct Frame {
 		Vector3_t position{};
@@ -40,15 +42,15 @@ namespace CameraMotion {
 		Mode mode = Mode::Idle;
 		size_t frameCount = 0;
 		size_t frameIndex = 0;
-		uint64_t sampleCount = 0;
 		bool entryMarkerDetected = false;
+		bool playbackStartScheduled = false;
 		double timeSeconds = 0.0;
 		double durationSeconds = 0.0;
 	};
 
 	void ArmCapture();
 	bool StopCapture(std::string* payload, ClipInfo* info, std::string* error);
-	bool ArmLoad(const std::string& payload, ClipInfo* info, std::string* error);
+	bool ArmLoad(const std::string& payload, int startOffsetFrames, ClipInfo* info, std::string* error);
 	void Unlock();
 
 	// Called once per evaluated Unity frame. Returns true when `output` must replace

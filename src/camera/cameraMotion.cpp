@@ -49,6 +49,8 @@ namespace CameraMotion {
 		double captureTime = 0.0;
 		double playbackStartTime = 0.0;
 		double playbackTime = 0.0;
+		int playbackOffsetFrames = 0;
+		bool playbackStartScheduled = false;
 
 		void SetError(std::string* error, const std::string& message) {
 			if (error) *error = message;
@@ -390,6 +392,8 @@ namespace CameraMotion {
 		captureTime = 0.0;
 		playbackStartTime = 0.0;
 		playbackTime = 0.0;
+		playbackOffsetFrames = 0;
+		playbackStartScheduled = false;
 		printf("[CameraMotion] Capture armed.\n");
 	}
 
@@ -446,7 +450,7 @@ namespace CameraMotion {
 		return true;
 	}
 
-	bool ArmLoad(const std::string& payload, ClipInfo* info, std::string* error) {
+	bool ArmLoad(const std::string& payload, int startOffsetFrames, ClipInfo* info, std::string* error) {
 		std::vector<Sample> frames;
 		ClipInfo decodedInfo{};
 		if (!DecodeFrames(payload, &frames, &decodedInfo, error)) return false;
@@ -463,8 +467,12 @@ namespace CameraMotion {
 		captureTime = 0.0;
 		playbackStartTime = 0.0;
 		playbackTime = 0.0;
+		playbackOffsetFrames = std::clamp(
+			startOffsetFrames, MinimumStartOffsetFrames, MaximumStartOffsetFrames);
+		playbackStartScheduled = false;
 		if (info) *info = decodedInfo;
-		printf("[CameraMotion] Load armed with %u frames.\n", decodedInfo.frameCount);
+		printf("[CameraMotion] Load armed with %u frames at offset %+d.\n",
+			decodedInfo.frameCount, playbackOffsetFrames);
 		return true;
 	}
 
@@ -481,6 +489,8 @@ namespace CameraMotion {
 		captureTime = 0.0;
 		playbackStartTime = 0.0;
 		playbackTime = 0.0;
+		playbackOffsetFrames = 0;
+		playbackStartScheduled = false;
 	}
 
 	bool Tick(const Frame& raw, double timelineTime, bool timelineValid, Frame* output) {
@@ -522,7 +532,14 @@ namespace CameraMotion {
 			return false;
 
 		case Mode::LoadArmed:
-			if (!baselineValid) {
+			if (playbackStartScheduled) {
+				if (timelineTime < playbackStartTime) return false;
+				playbackTime = timelineTime - playbackStartTime;
+				playbackFrame = 0;
+				mode = loadedFrames.size() == 1 ? Mode::Holding : Mode::Playing;
+				printf("[CameraMotion] Offset elapsed; playback started.\n");
+			}
+			else if (!baselineValid) {
 				baseline = raw;
 				baselineValid = true;
 			}
@@ -533,14 +550,23 @@ namespace CameraMotion {
 			}
 			else if (entryMarkerValid && FrameChanged(raw, entryMarker) && !loadedFrames.empty()) {
 				playbackFrame = 0;
-				playbackStartTime = timelineTime;
-				playbackTime = 0.0;
+				playbackStartTime = timelineTime +
+					static_cast<double>(playbackOffsetFrames) / FramesPerSecond;
+				playbackTime = std::max(0.0, timelineTime - playbackStartTime);
+				playbackStartScheduled = true;
+				if (timelineTime < playbackStartTime) {
+					printf("[CameraMotion] Playback aligned; waiting for offset %+d.\n",
+						playbackOffsetFrames);
+					return false;
+				}
 				mode = loadedFrames.size() == 1 ? Mode::Holding : Mode::Playing;
-				printf("[CameraMotion] Playback aligned and started at camera frame 1.\n");
-				if (output) *output = loadedFrames[playbackFrame].frame;
-				return true;
+				printf("[CameraMotion] Playback aligned and started at offset %+d.\n",
+					playbackOffsetFrames);
 			}
-			return false;
+			else {
+				return false;
+			}
+			[[fallthrough]];
 
 		case Mode::Playing: {
 			if (loadedFrames.empty()) {
@@ -589,8 +615,8 @@ namespace CameraMotion {
 		Status status{};
 		status.mode = mode;
 		status.frameIndex = playbackFrame;
-		status.sampleCount = sampleCount;
 		status.entryMarkerDetected = entryMarkerValid;
+		status.playbackStartScheduled = playbackStartScheduled;
 		status.frameCount = mode == Mode::CaptureArmed || mode == Mode::Recording
 			? capturedFrames.size()
 			: loadedFrames.size();
