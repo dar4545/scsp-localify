@@ -1969,8 +1969,19 @@ namespace
 				il2cpp_symbols::read_field<float>(focalLength, focalLengthValueField),
 			};
 			CameraMotion::UpdateCapturedDoF(values.focusDistance, values.aperture, values.focalLength);
-			const bool applyMotionDoF = CameraMotion::IsPlaybackActive() && resolvedCameraMotionValid;
-			if (applyMotionDoF && std::isfinite(resolvedCameraMotion.dofFocusDistance)) {
+			const bool applyFreeCameraDoF = g_enable_free_camera;
+			const bool applyMotionDoF = !applyFreeCameraDoF && CameraMotion::IsPlaybackActive() && resolvedCameraMotionValid;
+			if (applyFreeCameraDoF) {
+				values = {
+					SCCamera::baseCamera.dof.focusDistance,
+					SCCamera::baseCamera.dof.aperture,
+					SCCamera::baseCamera.dof.focalLength
+				};
+				il2cpp_symbols::write_field(focusDistance, focusDistanceValueField, values.focusDistance);
+				il2cpp_symbols::write_field(aperture, apertureValueField, values.aperture);
+				il2cpp_symbols::write_field(focalLength, focalLengthValueField, values.focalLength);
+			}
+			else if (applyMotionDoF && std::isfinite(resolvedCameraMotion.dofFocusDistance)) {
 				values.focusDistance = resolvedCameraMotion.dofFocusDistance;
 				il2cpp_symbols::write_field(focusDistance, focusDistanceValueField, values.focusDistance);
 			}
@@ -2775,13 +2786,25 @@ namespace
 	}
 
 	HOOK_ORIG_TYPE Unity_InternalLookAt_orig;
+	void Unity_InternalLookAt_hook(void* _this, Vector3_t worldPosition, Vector3_t worldUp);
+	HOOK_ORIG_TYPE Unity_set_rotation_orig;
+	void Unity_set_rotation_hook(void* _this, Quaternion_t value);
+	void ApplyFreeCameraOrientation(void* transform) {
+		if (SCCamera::baseCamera.useRotation) {
+			HOOK_CAST_CALL(void, Unity_set_rotation)(transform, SCCamera::baseCamera.rotation);
+			return;
+		}
+
+		const auto lookAt = SCCamera::baseCamera.getLookAt();
+		HOOK_CAST_CALL(void, Unity_InternalLookAt)(transform,
+			Vector3_t{ lookAt.x, lookAt.y, lookAt.z }, Vector3_t{ 0.0f, 1.0f, 0.0f });
+	}
+
 	void Unity_InternalLookAt_hook(void* _this, Vector3_t worldPosition, Vector3_t worldUp) {
 		if (_this == baseCameraTransform) {
 			if (g_enable_free_camera) {
-				auto pos = SCCamera::baseCamera.getLookAt();
-				worldPosition.x = pos.x;
-				worldPosition.y = pos.y;
-				worldPosition.z = pos.z;
+				ApplyFreeCameraOrientation(_this);
+				return;
 			}
 			else if (CameraMotion::IsPlaybackActive() && resolvedCameraMotionValid) {
 				// Keep the exact resolved quaternion; a later game LookAt would replace it.
@@ -2832,8 +2855,11 @@ namespace
 		HOOK_CAST_CALL(void, Unity_set_farClipPlane)(_this, value);
 	}
 
-	HOOK_ORIG_TYPE Unity_set_rotation_orig;
 	void Unity_set_rotation_hook(void* _this, Quaternion_t value) {
+		if (_this == baseCameraTransform && g_enable_free_camera) {
+			ApplyFreeCameraOrientation(_this);
+			return;
+		}
 		if (_this == baseCameraTransform && CameraMotion::IsPlaybackActive() &&
 			resolvedCameraMotionValid && !g_enable_free_camera) {
 			value = resolvedCameraMotion.rotation;
@@ -2853,19 +2879,8 @@ namespace
 				SCGUIData::updateSysCamLookAt();
 			}
 			if (g_enable_free_camera) {
-				ret.w = 0;
-				ret.x = 0;
-				ret.y = 0;
-				ret.z = 0;
-				Unity_set_rotation_hook(_this, ret);
-
-				static auto Vector3_klass = il2cpp_symbols::get_class("UnityEngine.CoreModule.dll", "UnityEngine", "Vector3");
-				Vector3_t* pos = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
-				Vector3_t* up = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
-				up->x = 0;
-				up->y = 1;
-				up->z = 0;
-				Unity_InternalLookAt_hook(_this, *pos, *up);
+				ApplyFreeCameraOrientation(_this);
+				ret = HOOK_CAST_CALL(Quaternion_t, Unity_get_rotation)(_this);
 			}
 			else if (CameraMotion::IsPlaybackActive() && resolvedCameraMotionValid) {
 				ret = resolvedCameraMotion.rotation;
@@ -3001,20 +3016,7 @@ namespace
 		if (g_enable_free_camera) {
 			SCCamera::baseCamera.updateOtherPos(&data);
 			Unity_set_position_hook(_this, data);
-
-			ret.w = 0;
-			ret.x = 0;
-			ret.y = 0;
-			ret.z = 0;
-			Unity_set_rotation_hook(_this, ret);
-
-			static auto Vector3_klass = il2cpp_symbols::get_class("UnityEngine.CoreModule.dll", "UnityEngine", "Vector3");
-			Vector3_t* pos = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
-			Vector3_t* up = reinterpret_cast<Vector3_t*>(il2cpp_object_new(Vector3_klass));
-			up->x = 0;
-			up->y = 1;
-			up->z = 0;
-			Unity_InternalLookAt_hook(_this, *pos, *up);
+			ApplyFreeCameraOrientation(_this);
 		}
 		else if (CameraMotion::IsPlaybackActive()) {
 			if (motionResolved) {

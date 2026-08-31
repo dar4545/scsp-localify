@@ -800,6 +800,16 @@ namespace SCGUILoop {
 					SCGUIData::sysCamRot.w, SCGUIData::sysCamRot.x, SCGUIData::sysCamRot.y, SCGUIData::sysCamRot.z
 				};
 				ImGui::InputFloat4("Game Camera Rotation (w, x, y, z)", cameraRotationWxyz, "%.3f", ImGuiInputTextFlags_ReadOnly);
+				if (ImGui::Button("Copy to Free Camera")) {
+					SCCamera::baseCamera.fov = SCGUIData::sysCamFov;
+					SCCamera::baseCamera.dof = {
+						gameDoF.focusDistance, gameDoF.aperture, gameDoF.focalLength
+					};
+					SCCamera::baseCamera.pos = BaseCamera::CameraCalc::Vector3(SCGUIData::sysCamPos);
+					SCCamera::baseCamera.lookAt = BaseCamera::CameraCalc::Vector3(SCGUIData::sysCamLookAt);
+					SCCamera::baseCamera.rotation = SCGUIData::sysCamRot;
+					SCCamera::baseCamera.useRotation = true;
+				}
 
 				if (ImGui::CollapsingHeader("Free Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
 					int cameraMode = g_enable_free_camera ? 1 : g_enable_camera_offset ? 2 : 0;
@@ -823,8 +833,47 @@ namespace SCGUILoop {
 					INPUT_AND_SLIDER_FLOAT("Move Speed", &BaseCamera::moveStep, 0.0f, 0.5f);
 					INPUT_AND_SLIDER_FLOAT("Mouse Speed", &g_free_camera_mouse_speed, 0.0f, 100.0f);
 					INPUT_AND_SLIDER_FLOAT("Camera FOV", &SCCamera::baseCamera.fov, 0.0f, 360.0f);
+					float freeCameraDoFValues[] = {
+						SCCamera::baseCamera.dof.focusDistance,
+						SCCamera::baseCamera.dof.aperture,
+						SCCamera::baseCamera.dof.focalLength
+					};
+					if (ImGui::InputFloat3("Camera DoF (distance, aperture, length)", freeCameraDoFValues)) {
+						SCCamera::baseCamera.dof = {
+							std::max(freeCameraDoFValues[0], 0.1f),
+							std::clamp(freeCameraDoFValues[1], 1.0f, 32.0f),
+							std::clamp(freeCameraDoFValues[2], 1.0f, 300.0f)
+						};
+					}
 					ImGui::InputFloat3("Camera Pos (x, y, z)", &SCCamera::baseCamera.pos.x);
-					ImGui::InputFloat3("Camera LookAt (x, y, z)", &SCCamera::baseCamera.lookAt.x);
+					if (ImGui::InputFloat3("Camera LookAt (x, y, z)", &SCCamera::baseCamera.lookAt.x)) {
+						SCCamera::baseCamera.useRotation = false;
+					}
+					float freeCameraRotationWxyz[] = {
+						SCCamera::baseCamera.rotation.w, SCCamera::baseCamera.rotation.x,
+						SCCamera::baseCamera.rotation.y, SCCamera::baseCamera.rotation.z
+					};
+					if (ImGui::InputFloat4("Camera Rotation (w, x, y, z)", freeCameraRotationWxyz)) {
+						SCCamera::baseCamera.rotation = {
+							freeCameraRotationWxyz[1], freeCameraRotationWxyz[2],
+							freeCameraRotationWxyz[3], freeCameraRotationWxyz[0]
+						};
+						const auto rotationMagnitude = std::sqrt(
+							SCCamera::baseCamera.rotation.x * SCCamera::baseCamera.rotation.x +
+							SCCamera::baseCamera.rotation.y * SCCamera::baseCamera.rotation.y +
+							SCCamera::baseCamera.rotation.z * SCCamera::baseCamera.rotation.z +
+							SCCamera::baseCamera.rotation.w * SCCamera::baseCamera.rotation.w);
+						if (std::isfinite(rotationMagnitude) && rotationMagnitude > 0.0f) {
+							SCCamera::baseCamera.rotation.x /= rotationMagnitude;
+							SCCamera::baseCamera.rotation.y /= rotationMagnitude;
+							SCCamera::baseCamera.rotation.z /= rotationMagnitude;
+							SCCamera::baseCamera.rotation.w /= rotationMagnitude;
+						}
+						else {
+							SCCamera::baseCamera.rotation = { 0.0f, 0.0f, 0.0f, 1.0f };
+						}
+						SCCamera::baseCamera.useRotation = true;
+					}
 					if (ImGui::Button("Reset camera values to zero")) {
 						SCCamera::baseCamera.fov = 0.0f;
 						SCCamera::baseCamera.pos.x = 0.0f;
@@ -833,6 +882,8 @@ namespace SCGUILoop {
 						SCCamera::baseCamera.lookAt.x = 0.0f;
 						SCCamera::baseCamera.lookAt.y = 0.0f;
 						SCCamera::baseCamera.lookAt.z = 0.0f;
+						SCCamera::baseCamera.rotation = { 0.0f, 0.0f, 0.0f, 1.0f };
+						SCCamera::baseCamera.useRotation = false;
 					}
 
 					ImGui::Separator();
@@ -931,6 +982,7 @@ namespace SCGUILoop {
 								SCCamera::baseCamera.lookAt.x = freeCamSlots[i].lookAt.x;
 								SCCamera::baseCamera.lookAt.y = freeCamSlots[i].lookAt.y;
 								SCCamera::baseCamera.lookAt.z = freeCamSlots[i].lookAt.z;
+								SCCamera::baseCamera.useRotation = false;
 
 								g_reenable_clipPlane = freeCamSlots[i].overwriteClipPlane;
 								g_nearClipPlane = freeCamSlots[i].nearClipPlane;
