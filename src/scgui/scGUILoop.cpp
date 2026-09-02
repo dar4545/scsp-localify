@@ -534,14 +534,6 @@ namespace SCGUILoop {
 		cameraMotionOffsetFrames = std::clamp(cameraMotionOffsetFrames,
 			CameraMotion::MinimumStartOffsetFrames, CameraMotion::MaximumStartOffsetFrames);
 
-		if (status.mode != CameraMotion::Mode::Idle) {
-			if (ImGui::Button("Unload##CameraMotion")) {
-				CameraMotion::Unlock();
-				capturingCameraMotionSlot = -1;
-				loadedCameraMotionSlot = -1;
-			}
-		}
-
 		ImGui::Separator();
 		ImGui::Text("Camera Motion Slots:");
 		ImGui::Dummy(ImVec2(40, 0));
@@ -600,10 +592,11 @@ namespace SCGUILoop {
 		for (int i = 0; i < static_cast<int>(cameraMotionSlots.size()); ++i) {
 			ImGui::PushID(0x434d0000 + i);
 			auto& slot = cameraMotionSlots[i];
+			status = CameraMotion::GetStatus();
 			const bool isCapturing = capturingCameraMotionSlot == i &&
 				(status.mode == CameraMotion::Mode::CaptureArmed || status.mode == CameraMotion::Mode::Recording);
 
-			if (ImGui::Button(isCapturing ? "Stop Capture" : "Capture")) {
+			if (ImGui::Button(isCapturing ? "Stop Capture###Capture" : "Capture###Capture")) {
 				if (isCapturing) {
 					std::string payload;
 					std::string error;
@@ -626,17 +619,26 @@ namespace SCGUILoop {
 				}
 			}
 			ImGui::SameLine();
-			ImGui::BeginDisabled(slot.payload.empty());
-			if (ImGui::Button("Load")) {
-				std::string error;
-				CameraMotion::ClipInfo info{};
-				if (CameraMotion::ArmLoad(slot.payload, cameraMotionOffsetFrames, &info, &error)) {
-					slot.info = info;
-					capturingCameraMotionSlot = -1;
-					loadedCameraMotionSlot = i;
+			const bool isLoaded = loadedCameraMotionSlot == i &&
+				(status.mode == CameraMotion::Mode::LoadArmed || status.mode == CameraMotion::Mode::Playing ||
+					status.mode == CameraMotion::Mode::Holding);
+			ImGui::BeginDisabled(!isLoaded && slot.payload.empty());
+			if (ImGui::Button(isLoaded ? "Unload###Load" : "Load###Load")) {
+				if (isLoaded) {
+					CameraMotion::Unlock();
+					loadedCameraMotionSlot = -1;
 				}
 				else {
-					ShowMessageBox(error);
+					std::string error;
+					CameraMotion::ClipInfo info{};
+					if (CameraMotion::ArmLoad(slot.payload, cameraMotionOffsetFrames, &info, &error)) {
+						slot.info = info;
+						capturingCameraMotionSlot = -1;
+						loadedCameraMotionSlot = i;
+					}
+					else {
+						ShowMessageBox(error);
+					}
 				}
 			}
 			ImGui::EndDisabled();
