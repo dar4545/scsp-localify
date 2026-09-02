@@ -447,7 +447,9 @@ namespace SCGUILoop {
 			rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
 			doc.Accept(writer);
 			std::string serialized(buffer.GetString());
-			ShowMessageBox(WriteClipboard(serialized) ? "Success" : "Failed");
+			ShowMessageBox(WriteClipboard(serialized)
+				? "Success.\nYou can paste the content to 'scsp-camera-motions.json' for loading at startup."
+				: "Failed");
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Append from clipboard##CameraMotion")) {
@@ -797,7 +799,9 @@ namespace SCGUILoop {
 						doc.Accept(writer);
 						std::string serialized(buffer.GetString());
 						auto r = WriteClipboard(serialized);
-						ShowMessageBox((r ? "Success" : "Failed"));
+						ShowMessageBox(r
+							? "Success.\nYou can paste the content to 'scsp-camera-states.json' for loading at startup."
+							: "Failed");
 					}
 					ImGui::SameLine();
 					if (ImGui::Button("Append from clipboard")) {
