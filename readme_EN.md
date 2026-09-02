@@ -93,6 +93,17 @@ iM@S SCSP localify plugin.
 
 
 
+## Load camera data at startup
+
+Click `Export to clipboard` in each GUI section and save the clipboard contents unchanged as a UTF-8 JSON file beside `imasscprism.exe`:
+
+- `Save Camera State` → `scsp-camera-states.json`
+- `Camera Motion Slots` → `scsp-camera-motions.json`
+
+Each file contains the exported JSON array. No wrapper or `scsp-config.json` setting is needed. Startup restores slot names, states, and motion information; click a state slot or a motion's `Load` to apply it. Missing files keep the initial empty slots, and `[]` restores an empty list. Invalid files log an error and are never partially imported. Runtime config reloads preserve your slots; export and save again to persist changes.
+
+A motion slot's `Capture` becomes `Stop Capture` while armed or recording. Its `Load` becomes `Unload` while armed, playing, or holding the final frame.
+
 ## Free Camera Operation Method
 
 - Movement: `W`, `S`, `A`, `D`

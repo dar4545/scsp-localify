@@ -2,7 +2,8 @@
 #include "stdinclude.hpp"
 #include "scgui/scGUIData.hpp"
 #include "scgui/scGUIAction.hpp"
-#include "camera/cameraMotion.hpp"
+#include "scgui/scGUILoop.hpp"
+#include "scgui/cameraSlots.hpp"
 #include <algorithm>
 #include <rapidjson/document.h>
 #include <rapidjson/writer.h>
@@ -39,75 +40,6 @@ extern void saveGUIDataCache();
 
 namespace SCGUILoop {
 	static float inputFloatWidth = 50.0f;
-
-	struct FreeCamState {
-		bool hasData = false;
-		std::string name = "";
-		float fov = 0.0f;
-		struct { float x, y, z; } pos = { 0,0,0 };
-		struct { float x, y, z; } lookAt = { 0,0,0 };
-		bool overwriteClipPlane = false;
-		float nearClipPlane = 0;
-		float farClipPlane = 2;
-	};
-
-	rapidjson::Value SerializeFreeCamState(const FreeCamState& state, rapidjson::Document::AllocatorType& allocator) {
-		rapidjson::Value obj(rapidjson::kObjectType);
-		obj.AddMember("hasData", rapidjson::Value(state.hasData), allocator);
-		if (!state.name.empty()) {
-			obj.AddMember("name", rapidjson::Value(state.name.c_str(), allocator), allocator);
-		}
-		if (state.hasData) {
-			obj.AddMember("fov", rapidjson::Value(state.fov), allocator);
-
-			rapidjson::Value valPos(rapidjson::kArrayType);
-			valPos.PushBack(state.pos.x, allocator);
-			valPos.PushBack(state.pos.y, allocator);
-			valPos.PushBack(state.pos.z, allocator);
-			obj.AddMember("pos", valPos, allocator);
-
-			rapidjson::Value valLookAt(rapidjson::kArrayType);
-			valLookAt.PushBack(state.lookAt.x, allocator);
-			valLookAt.PushBack(state.lookAt.y, allocator);
-			valLookAt.PushBack(state.lookAt.z, allocator);
-			obj.AddMember("lookAt", valLookAt, allocator);
-
-			if (g_reenable_clipPlane) {
-				obj.AddMember("overwriteClipPlane", rapidjson::Value(true), allocator);
-				obj.AddMember("nearClipPlane", rapidjson::Value(g_nearClipPlane), allocator);
-				obj.AddMember("farClipPlane", rapidjson::Value(g_farClipPlane), allocator);
-			}
-		}
-		return obj;
-	}
-	FreeCamState DeserializeFreeCameraState(const rapidjson::Value& v) {
-		FreeCamState state;
-		if (v.HasMember("hasData") && v["hasData"].IsBool()) state.hasData = v["hasData"].GetBool();
-		if (v.HasMember("name") && v["name"].IsString()) state.name = v["name"].GetString();
-		if (state.hasData) {
-			if (v.HasMember("fov") && v["fov"].IsNumber()) state.fov = v["fov"].GetFloat();
-			if (v.HasMember("pos") && v["pos"].IsArray()) {
-				const auto& arr = v["pos"].GetArray();
-				auto length = arr.Size();
-				if (length > 0 && arr[0].IsNumber()) state.pos.x = arr[0].GetFloat();
-				if (length > 1 && arr[1].IsNumber()) state.pos.y = arr[1].GetFloat();
-				if (length > 2 && arr[2].IsNumber()) state.pos.z = arr[2].GetFloat();
-			}
-			if (v.HasMember("lookAt") && v["lookAt"].IsArray()) {
-				const auto& arr = v["lookAt"].GetArray();
-				auto length = arr.Size();
-				if (length > 0 && arr[0].IsNumber()) state.lookAt.x = arr[0].GetFloat();
-				if (length > 1 && arr[1].IsNumber()) state.lookAt.y = arr[1].GetFloat();
-				if (length > 2 && arr[2].IsNumber()) state.lookAt.z = arr[2].GetFloat();
-			}
-			if (v.HasMember("overwriteClipPlane") && v["overwriteClipPlane"].IsBool() && v["overwriteClipPlane"].GetBool()) {
-				state.overwriteClipPlane = true;
-				if (v.HasMember("nearClipPlane") && v["nearClipPlane"].IsFloat()) state.nearClipPlane = v["nearClipPlane"].GetFloat();
-				if (v.HasMember("farClipPlane") && v["farClipPlane"].IsFloat()) state.nearClipPlane = v["farClipPlane"].GetFloat();
-			}
-		}
-		return state;
-	}
 
 	rapidjson::Value SerializeUnitIdol(const UnitIdol& idol, rapidjson::Document::AllocatorType& allocator) {
 		rapidjson::Value obj(rapidjson::kObjectType);
@@ -159,49 +91,15 @@ namespace SCGUILoop {
 	static std::vector<FreeCamState> freeCamSlots(1);
 	char newFreeCamSlotName[32]{};
 
-	struct CameraMotionSlot {
-		std::string name{};
-		std::string payload{};
-		CameraMotion::ClipInfo info{};
-	};
-
-	rapidjson::Value SerializeCameraMotionSlot(const CameraMotionSlot& slot, rapidjson::Document::AllocatorType& allocator) {
-		rapidjson::Value obj(rapidjson::kObjectType);
-		if (!slot.name.empty()) obj.AddMember("name", rapidjson::Value(slot.name.c_str(), allocator), allocator);
-		if (!slot.payload.empty()) {
-			obj.AddMember("fps", slot.info.fps, allocator);
-			obj.AddMember("frames", slot.info.frameCount, allocator);
-			obj.AddMember("duration", slot.info.durationSeconds, allocator);
-			obj.AddMember("data", rapidjson::Value(slot.payload.c_str(), allocator), allocator);
-		}
-		return obj;
-	}
-
-	bool DeserializeCameraMotionSlot(const rapidjson::Value& value, CameraMotionSlot* slot, std::string* error) {
-		if (!value.IsObject()) {
-			if (error) *error = "Camera-motion slot must be a JSON object.";
-			return false;
-		}
-
-		CameraMotionSlot parsed{};
-		if (value.HasMember("name") && value["name"].IsString()) parsed.name = value["name"].GetString();
-		if (value.HasMember("data")) {
-			if (!value["data"].IsString()) {
-				if (error) *error = "Camera-motion slot data must be a string.";
-				return false;
-			}
-			parsed.payload = value["data"].GetString();
-			if (!CameraMotion::InspectPayload(parsed.payload, &parsed.info, error)) return false;
-		}
-
-		*slot = std::move(parsed);
-		return true;
-	}
-
 	static std::vector<CameraMotionSlot> cameraMotionSlots(1);
 	static int capturingCameraMotionSlot = -1;
 	static int loadedCameraMotionSlot = -1;
 	static int cameraMotionOffsetFrames = 0;
+
+	void LoadCameraSlots(std::vector<std::string>& logs) {
+		LoadCameraSlotsFile("scsp-camera-states.json", freeCamSlots, DeserializeFreeCameraState, logs);
+		LoadCameraSlotsFile("scsp-camera-motions.json", cameraMotionSlots, DeserializeCameraMotionSlot, logs);
+	}
 
 	// call ShowMessageBox(...) function instead of setting this varaible directly
 	std::string ___messageBoxContent{};
@@ -564,18 +462,11 @@ namespace SCGUILoop {
 					ShowMessageBox("Clipboard does not contain a camera-motion slot array.");
 				}
 				else {
-					std::vector<CameraMotionSlot> imported;
 					std::string error;
-					for (const auto& value : doc.GetArray()) {
-						CameraMotionSlot slot{};
-						if (!DeserializeCameraMotionSlot(value, &slot, &error)) break;
-						imported.emplace_back(std::move(slot));
-					}
-					if (!error.empty()) {
+					if (!AppendCameraSlots(doc, cameraMotionSlots, DeserializeCameraMotionSlot, &error)) {
 						ShowMessageBox(error);
 					}
 					else {
-						for (auto& slot : imported) cameraMotionSlots.emplace_back(std::move(slot));
 						ShowMessageBox("Success");
 					}
 				}
@@ -917,12 +808,15 @@ namespace SCGUILoop {
 						else {
 							rapidjson::Document doc;
 							doc.Parse(text.c_str());
-							if (doc.IsArray()) {
-								const auto& arr = doc.GetArray();
-								for (auto& value : arr) {
-									auto parsed = DeserializeFreeCameraState(value);
-									freeCamSlots.emplace_back(parsed);
-								}
+							std::string error;
+							if (doc.HasParseError()) {
+								ShowMessageBox("Clipboard does not contain valid JSON.");
+							}
+							else if (!AppendCameraSlots(doc, freeCamSlots, DeserializeFreeCameraState, &error)) {
+								ShowMessageBox(error);
+							}
+							else {
+								ShowMessageBox("Success");
 							}
 						}
 					}

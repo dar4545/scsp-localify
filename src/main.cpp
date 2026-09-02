@@ -1,4 +1,5 @@
 #include <stdinclude.hpp>
+#include <scgui/scGUILoop.hpp>
 
 #include <minizip/unzip.h>
 #include <TlHelp32.h>
@@ -347,6 +348,7 @@ int __stdcall DllMain(HINSTANCE dllModule, DWORD reason, LPVOID)
 
 		std::vector<std::string> logs{};
 		auto dicts = read_config(logs);
+		SCGUILoop::LoadCameraSlots(logs);
 
 		if (g_enable_console) {
 			create_debug_console();

@@ -90,6 +90,17 @@
 
 
 
+## 启动时加载相机数据
+
+在 GUI 中点击对应区域的 `Export to clipboard`，将剪贴板内容原样保存为 UTF-8 JSON 文件，放在 `imasscprism.exe` 所在目录：
+
+- `Save Camera State` → `scsp-camera-states.json`
+- `Camera Motion Slots` → `scsp-camera-motions.json`
+
+每个文件都是导出的 JSON 数组，无需额外包装，也无需修改 `scsp-config.json`。启动时会恢复槽位名称、状态和动作信息；点击状态槽位或动作的 `Load` 后才会应用。文件不存在时保留初始空槽位，空数组 `[]` 表示不保留槽位。文件无效时在控制台记录错误，该文件不会被部分导入。运行中的配置重载不会覆盖槽位，修改后需重新导出保存。
+
+动作槽位的 `Capture` 在等待录制或录制中显示为 `Stop Capture`；`Load` 在等待播放、播放中或保持最后一帧时显示为 `Unload`。
+
 ## 自由视角操作方法
 
 > 下述为默认按键，具体按键可以通过配置文件进行自定义
