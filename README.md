@@ -166,7 +166,7 @@ JSON值说明：对于按键设置接受以下两种类型的值：
 | magicacloth_inertia_min †           | `1.0f`                       |
 | magicacloth_inertia_max †           | `1.0f`                       |
 | magicacloth_radius_min †            | `0.002f`                     |
-| magicacloth_radius_max †            | `0.028f`                     |
+| magicacloth_radius_max †            | `0.1f`                       |
 | magicacloth_damping                 | `0.01f`                      |
 | magicacloth_movementSpeedLimit      | `10.0f`                      |
 | magicacloth_rotationSpeedLimit      | `1440.0f`                    |
