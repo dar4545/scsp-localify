@@ -253,7 +253,7 @@ namespace SCGUILoop {
 				ImGui::Text(label);
 				ImGui::SameLine();
 
-				std::snprintf(label, sizeof(label), "%s##%s%d", "Remove", "scd", it->first);
+				std::snprintf(label, sizeof(label), "%s##%s%d", "Delete", "scd", it->first);
 				auto strUnitIdol = it->second.ToString();
 
 				if (ImGui::Button(label)) {
@@ -312,7 +312,7 @@ namespace SCGUILoop {
 				}
 			}
 			ImGui::SameLine();
-			if (ImGui::Button("Remove all##overwriteIdols")) {
+			if (ImGui::Button("Delete all##overwriteIdols")) {
 				for (int i = 0; i < overridenMvUnitIdols_length; ++i) {
 					overridenMvUnitIdols[i].Clear();
 				}
@@ -321,7 +321,7 @@ namespace SCGUILoop {
 			for (int i = 0; i < overridenMvUnitIdols_length; ++i) {
 				char label[1024];
 
-				std::snprintf(label, sizeof(label), "%s##%s%d", "Remove", "omui", i);
+				std::snprintf(label, sizeof(label), "%s##%s%d", "Delete", "omui", i);
 				if (ImGui::Button(label)) {
 					overridenMvUnitIdols[i].Clear();
 				}
@@ -473,7 +473,7 @@ namespace SCGUILoop {
 			}
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("Remove all saved motions##CameraMotion")) {
+		if (ImGui::Button("Delete all saved motions##CameraMotion")) {
 			CameraMotion::Unlock();
 			cameraMotionSlots.clear();
 			capturingCameraMotionSlot = -1;
@@ -560,7 +560,7 @@ namespace SCGUILoop {
 			}
 			ImGui::SameLine();
 			bool removed = false;
-			if (ImGui::Button("Remove")) {
+			if (ImGui::Button("Delete")) {
 				if (capturingCameraMotionSlot == i || loadedCameraMotionSlot == i) CameraMotion::Unlock();
 				if (capturingCameraMotionSlot > i) --capturingCameraMotionSlot;
 				else if (capturingCameraMotionSlot == i) capturingCameraMotionSlot = -1;
@@ -821,7 +821,7 @@ namespace SCGUILoop {
 						}
 					}
 					ImGui::SameLine();
-					if (ImGui::Button("Remove all saved states")) {
+					if (ImGui::Button("Delete all saved states")) {
 						freeCamSlots.clear();
 					}
 
@@ -894,9 +894,9 @@ namespace SCGUILoop {
 							freeCamSlots[i].name = "";
 						}
 
-						// --- Remove button ---
+						// --- Delete button ---
 						ImGui::SameLine();
-						if (ImGui::Button("Remove")) {
+						if (ImGui::Button("Delete")) {
 							freeCamSlots.erase(freeCamSlots.begin() + i);
 						}
 
@@ -1157,7 +1157,7 @@ namespace SCGUILoop {
 		// indented header "Cached poses"
 		ImGui::Text("Cached poses");
 
-		// list of savedTransformOverridingJson: [btnName(select) - btnRename - btnCopy - btnRemove]
+		// list of savedTransformOverridingJson: [btnName(select) - btnRename - btnCopy - btnDelete]
 		ImGui::Indent();
 		for (int i = 0; i < savedTransformOverridingJson.size(); ++i) {
 			ImGui::PushID(i);
@@ -1192,8 +1192,8 @@ namespace SCGUILoop {
 				ShowMessageBox(r ? "Success" : "Failed");
 			}
 			ImGui::SameLine();
-			// btnRemove
-			if (ImGui::Button("Remove")) {
+			// btnDelete
+			if (ImGui::Button("Delete")) {
 				savedTransformOverridingJson.erase(savedTransformOverridingJson.begin() + i);
 				--i;
 				selectedPoseIndex = -1;
