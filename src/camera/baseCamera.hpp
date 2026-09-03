@@ -61,6 +61,11 @@ namespace BaseCamera {
 	extern int smoothLevel;
 	extern unsigned long sleepTime;
 	
+	struct CameraDoFValues {
+		float focusDistance = 10.0f;
+		float aperture = 5.6f;
+		float focalLength = 50.0f;
+	};
 
 	class Camera {
 	public:
@@ -85,6 +90,9 @@ namespace BaseCamera {
 		CameraCalc::Vector3 pos{0.5, 1.1, 1.3};
 		CameraCalc::Vector3 lookAt{0.5, 1.1, -3.7};
 		float fov = 60;
+		CameraDoFValues dof{};
+		Quaternion_t rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
+		bool useRotation = false;
 
 		float horizontalAngle = 0;  // 水平方向角度
 		float verticalAngle = 0;  // 垂直方向角度

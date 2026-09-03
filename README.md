@@ -90,6 +90,17 @@
 
 
 
+## 启动时加载相机数据
+
+在 GUI 中点击对应区域的 `Export to clipboard`，将剪贴板内容原样保存为 UTF-8 JSON 文件，放在 `imasscprism.exe` 所在目录：
+
+- `Save Camera State` → `scsp-camera-states.json`
+- `Camera Motion Slots` → `scsp-camera-motions.json`
+
+每个文件都是导出的 JSON 数组，无需额外包装，也无需修改 `scsp-config.json`。启动时会恢复槽位名称、状态和动作信息；点击状态槽位或动作的 `Load` 后才会应用。文件不存在时保留初始空槽位，空数组 `[]` 表示不保留槽位。文件无效时在控制台记录错误，该文件不会被部分导入。运行中的配置重载不会覆盖槽位，修改后需重新导出保存。
+
+动作槽位的 `Capture` 在等待录制或录制中显示为 `Stop Capture`；`Load` 在等待播放、播放中或保持最后一帧时显示为 `Unload`。
+
 ## 自由视角操作方法
 
 > 下述为默认按键，具体按键可以通过配置文件进行自定义
@@ -138,7 +149,7 @@ JSON值说明：对于按键设置接受以下两种类型的值：
 
  # Live MV 功能说明
 
-- 在开启 `Save & Replace costume changes` 选项后打开后可以记录所有服装变化，打开游戏内的试用按钮后也可以记录未解锁的服装，或在DressOrder界面中选择私服，并在MV播放时自动应用所记录的服装信息；在子窗口 "Saved Costume Data" 中可以通过 `Remove` 按钮移除不需要的记录以取消
+- 在开启 `Save & Replace costume changes` 选项后打开后可以记录所有服装变化，打开游戏内的试用按钮后也可以记录未解锁的服装，或在DressOrder界面中选择私服，并在MV播放时自动应用所记录的服装信息；在子窗口 "Saved Costume Data" 中可以通过 `Delete` 按钮移除不需要的记录以取消
 - 在开启 `Save & Replace costume changes` 后再开启 `Override MV unit idols` 选项，在 "Override MvUnit Idols" 子窗口中通过 `Slot X` 按钮进行保存上一次修改时的服装信息，不同槽位可以记录同一个偶像以实现相同偶像登场并使用不同服装，无记录的位置将继承当前编队中的原始信息
 - "Override MvUnit Idols" 子窗口中可以通过点击数据直接编辑JSON数据进行手动修改（备注：当直接编辑`CharaId`时，建议使用`1`（默认）作为`HairId`的值以避免游戏卡住）
 
@@ -155,7 +166,7 @@ JSON值说明：对于按键设置接受以下两种类型的值：
 | magicacloth_inertia_min †           | `1.0f`                       |
 | magicacloth_inertia_max †           | `1.0f`                       |
 | magicacloth_radius_min †            | `0.002f`                     |
-| magicacloth_radius_max †            | `0.028f`                     |
+| magicacloth_radius_max †            | `0.1f`                       |
 | magicacloth_damping                 | `0.01f`                      |
 | magicacloth_movementSpeedLimit      | `10.0f`                      |
 | magicacloth_rotationSpeedLimit      | `1440.0f`                    |

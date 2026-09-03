@@ -1,4 +1,5 @@
 #include <stdinclude.hpp>
+#include <scgui/scGUILoop.hpp>
 
 #include <minizip/unzip.h>
 #include <TlHelp32.h>
@@ -68,11 +69,11 @@ bool g_extract_asset_log_unknown_asset = false;
 bool g_magicacloth_override = false;
 bool g_magicacloth_output_cloth = false;
 bool g_magicacloth_output_controller = false;
-float g_magicacloth_inertia_min = 1.0f;
-float g_magicacloth_inertia_max = 1.0f;
+float g_magicacloth_inertia_min = 0.75f;
+float g_magicacloth_inertia_max = 0.9f;
 float g_magicacloth_radius_min = 0.002f;
-float g_magicacloth_radius_max = 0.028f;
-float g_magicacloth_damping = 0.01f;
+float g_magicacloth_radius_max = 0.1f;
+float g_magicacloth_damping = 0.2f;
 float g_magicacloth_movementSpeedLimit = 10.0f;
 float g_magicacloth_rotationSpeedLimit = 1440.0f;
 float g_magicacloth_localMovementSpeedLimit = 10.0f;
@@ -347,6 +348,7 @@ int __stdcall DllMain(HINSTANCE dllModule, DWORD reason, LPVOID)
 
 		std::vector<std::string> logs{};
 		auto dicts = read_config(logs);
+		SCGUILoop::LoadCameraSlots(logs);
 
 		if (g_enable_console) {
 			create_debug_console();

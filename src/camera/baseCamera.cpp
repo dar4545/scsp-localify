@@ -327,12 +327,16 @@ namespace BaseCamera {
 		lookAt.x = x;
 		lookAt.y = y;
 		lookAt.z = z;
+		useRotation = false;
 	}
 
 	void Camera::reset() {
 		setPos(0.5, 1.1, 1.3);
 		setLookAt(0.5, 1.1, -3.7);
 		fov = 60;
+		dof = { 10.0f, 5.6f, 50.0f };
+		rotation = { 0.0f, 0.0f, 0.0f, 1.0f };
+		useRotation = false;
 		verticalAngle = 0;
 		horizontalAngle = 0;
 	}
@@ -373,6 +377,7 @@ namespace BaseCamera {
 	}
 
 	void Camera::updateVertLook() {  // ÉÏ+
+		useRotation = false;
 		auto radian = verticalAngle * M_PI / 180;
 		auto radian2 = ((double)horizontalAngle - 90) * M_PI / 180;  // ÈÕ
 
@@ -389,6 +394,7 @@ namespace BaseCamera {
 	}
 
 	void Camera::setHoriLook(float vertangle) {  // ×ó+
+		useRotation = false;
 		auto radian = vertangle * M_PI / 180;
 		auto radian2 = horizontalAngle * M_PI / 180;
 

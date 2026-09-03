@@ -93,6 +93,17 @@ iM@S SCSP localify plugin.
 
 
 
+## Load camera data at startup
+
+Click `Export to clipboard` in each GUI section and save the clipboard contents unchanged as a UTF-8 JSON file beside `imasscprism.exe`:
+
+- `Save Camera State` → `scsp-camera-states.json`
+- `Camera Motion Slots` → `scsp-camera-motions.json`
+
+Each file contains the exported JSON array. No wrapper or `scsp-config.json` setting is needed. Startup restores slot names, states, and motion information; click a state slot or a motion's `Load` to apply it. Missing files keep the initial empty slots, and `[]` restores an empty list. Invalid files log an error and are never partially imported. Runtime config reloads preserve your slots; export and save again to persist changes.
+
+A motion slot's `Capture` becomes `Stop Capture` while armed or recording. Its `Load` becomes `Unload` while armed, playing, or holding the final frame.
+
 ## Free Camera Operation Method
 
 - Movement: `W`, `S`, `A`, `D`
@@ -138,7 +149,7 @@ About JSON value: For key bindings, two types of values are acceptable:
 
 # Live MV Instructions
 
-- When `Save & Replace costume changes` is checked, all costume changes will be recorded, locked costumes can also be recorded by clicking the Try-On button in the game, or casual costumes can be selected in the DressOrder interface, and all the changes will be applied automatically when MV starts; unwanted records can be removed using the `Remove` button in the "Saved Costume Data" sub-window to cancel them.
+- When `Save & Replace costume changes` is checked, all costume changes will be recorded, locked costumes can also be recorded by clicking the Try-On button in the game, or casual costumes can be selected in the DressOrder interface, and all the changes will be applied automatically when MV starts; unwanted records can be removed using the `Delete` button in the "Saved Costume Data" sub-window to cancel them.
 - When `Save & Replace costume changes` is checked and `Override MV unit idols` is checked, the last costume data can be saved by clicking the `Slot X` buttons in the "Override MvUnit Idols" sub-window; different slots can be used to record the same idol to achieve multiple appearances of the same idol with different costumes, and unrecorded slots will inherit the original data of the idols in the selected live unit.
 - In "Override MvUnit Idols" sub-window, clicking data to edit JSON data manually. (Note: When editing `CharaId` manually, it's suggested to use `1` (the default) for `HairId` to avoid freezing)
 
@@ -156,7 +167,7 @@ Detailed descriptions of properties can be checked at the official document: htt
 | magicacloth_inertia_min †           | `1.0f`                       |
 | magicacloth_inertia_max †           | `1.0f`                       |
 | magicacloth_radius_min †            | `0.002f`                     |
-| magicacloth_radius_max †            | `0.028f`                     |
+| magicacloth_radius_max †            | `0.1f`                       |
 | magicacloth_damping                 | `0.01f`                      |
 | magicacloth_movementSpeedLimit      | `10.0f`                      |
 | magicacloth_rotationSpeedLimit      | `1440.0f`                    |

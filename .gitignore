@@ -145,6 +145,8 @@ UpgradeLog*.htm
 ### Custom user files
 # User scripts
 user*.bat
+/scsp-camera-states.json
+/scsp-camera-motions.json
 
 # Premake binary
 #premake5.exe
