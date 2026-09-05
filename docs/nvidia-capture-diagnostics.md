@@ -59,8 +59,8 @@ Disposable x64 fixture tests passed for an already-loaded DLL, deferred DLL load
 a stale unloaded-module entry, and unload/reload before the hit. Each test checked
 the decoded frame/max/flag/status values, automatic detachment, and successful
 execution of the same function after detach. The fixture and downloaded tools
-are local artifacts, not repository dependencies. No NVIDIA live trace has been
-captured yet.
+are local artifacts, not repository dependencies. A completed NVIDIA live trace
+is summarized below.
 
 ```powershell
 .\utils\Trace-NvCapture.ps1 -GameDirectory 'J:\DMM\SONGforPRISM' -CaptureProcessId 24628 `
@@ -130,7 +130,47 @@ The inspected `capcore64+0x375D0` error handler retries through ten invalidation
 without a local recreation call. That explains the repeated log entries, but
 does not identify what first invalidated the session or exclude recovery elsewhere.
 
-Next analysis: correlate this state with the saved capture and UI-redirection
+## First live observation (2026-09-06)
+
+At 00:36:40.879 UTC+8, the one-shot breakpoint captured the first invalidation
+for a 2160x3840 game frame. CDB reported `NVFBC_TRACE_COMPLETE`, detached, and
+exited successfully; the capture container and game remained running. A second
+recording attempt at 00:36:56 also failed in the capture logs, after detachment;
+it was not a second debugger sample.
+
+| Captured field | Value |
+| --- | --- |
+| Frame | 2160x3840 |
+| Stored maximum | 2560x1440 |
+| `flag14` | 1 |
+| `internal24_before` | `0xFBCE0033` |
+| `internal24_now` | 0 |
+| Optional max-update `plugin` | null |
+
+The installed DLL's status-to-string routine maps `0xFBCE0033` to
+`NVFBC_DRV_ERR_GRAB_RESOLUTION_CHANGED`. This was decoded from its assembly and
+PE data, not inferred from a public SDK enum: RVA `0x1C3AA` subtracts `0xFBCE0025`,
+the resulting index 14 selects byte 8 at `0x1C5A8+14`, and jump table
+`0x1C530+8*4` selects `0x1C414`, returning the string at `0x1814F0`.
+
+`CheckGrabInfo` saves the incoming status at `0x2AF6F`; its path can subsequently
+clear the frame-info status at `0x2AF86`. Thus the zero current value does not
+mean the incoming driver status was success. With the observed nonzero flag,
+oversized height and null plugin, the optional max-update call at `0x2AFE3` is
+skipped and the session is invalidated. This confirms the immediate failure
+path, not why the driver reports a resolution change with the installed ReShade
+stack. It does not establish an allocation failure or a universal 1440p limit;
+the previously successful 1440x2560 case still needs to be accounted for.
+
+The current game configuration had `3DResolutionScale: 1.0`, unlike the earlier
+1.5x inspection. No game settings or DLLs were changed by the trace. Raw evidence
+is local and ignored under
+`build/nvidia-capture/20260905T163528844Z-2faf7cef/`; its automatic after-snapshot
+covers the first attempt, while the second attempt was inspected in the live log.
+
+Next analysis: trace where the resolution-change status and capture maxima
+originate, comparing an otherwise identical known-working capture. Correlate
+this state with the saved capture and UI-redirection
 timeline. If no hit occurs, or the driver status does not explain the trigger,
 trace D3D12 present/resource lifecycle, window/output association and add-on
 interactions in the game as a separate experiment. Do not patch a
