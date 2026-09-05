@@ -49,12 +49,22 @@ Requires Microsoft's **x64 CDB executable and its matching companion DLLs**, fro
 [Debugging Tools for Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/debugger-download-tools).
 `dbghelp.dll` alone is not a debugger. This script installs nothing.
 The PowerShell parser, preparation mode and refusal paths have been exercised.
-The live CDB commands still need an integration check with a disposable fixture
-before the first NVIDIA attachment; no live trace has been captured yet.
+CDB 10.0.29617.1000 was extracted from Microsoft's WinDbg 1.2606.22001.0 bundle
+into the ignored `build/debugger/runtime/amd64/` directory, without installation.
+Both `cdb.exe` and `dbgeng.dll` have valid Microsoft Authenticode signatures.
+The CDB executable's SHA-256 is
+`5F54ABAFCA3AE5638BBF807D402FABB350A64575C1DFA9FBFC7F5732DF5BEE67`.
+
+Disposable x64 fixture tests passed for an already-loaded DLL, deferred DLL load,
+a stale unloaded-module entry, and unload/reload before the hit. Each test checked
+the decoded frame/max/flag/status values, automatic detachment, and successful
+execution of the same function after detach. The fixture and downloaded tools
+are local artifacts, not repository dependencies. No NVIDIA live trace has been
+captured yet.
 
 ```powershell
 .\utils\Trace-NvCapture.ps1 -GameDirectory 'J:\DMM\SONGforPRISM' -CaptureProcessId 24628 `
-    -Attach -CdbPath 'C:\path\to\x64\cdb.exe'
+    -Attach -CdbPath '.\build\debugger\runtime\amd64\cdb.exe'
 ```
 
 Run in an interactive terminal. Wait for `NVFBC_TRACE_WAITING`, then attempt one
@@ -63,16 +73,21 @@ idle, so the module-load event arms the breakpoint when recording starts.
 `NVFBC_TRACE_ARMED` and the breakpoint listing confirm it was installed.
 The startup probe lists **loaded** modules only (`lm 1mo`); a stale unloaded
 NvFBC entry from an earlier recording must not arm an absolute hardware address.
+The unload filter is installed only after load, when the module base is known.
 
 The trace uses a hardware execution breakpoint: it does not replace an instruction
 with INT3. It still briefly pauses NVIDIA's process at attachment, module events,
 and the first invalidation, so the trace can perturb timing. Do not attach during
-a recording you want to preserve. On the hit, CDB prints the state and uses `qd`
-to detach automatically. Do not treat success/failure while attached as a clean
+a recording you want to preserve. On the hit, CDB prints the state and uses
+`.detach /h` followed by `q` to detach automatically, marking the outstanding
+hardware-breakpoint exception as handled. Plain `qd` at this breakpoint left
+the fixture with an unhandled `0x80000004` exception; do not substitute it.
+The symbol path is local-only to avoid network symbol lookups during the pause.
+Do not treat success/failure while attached as a clean
 timing control. Do not attach a second debugger to the same process.
 
-If no hit occurs, or any error leaves a debugger prompt, cancel with **Ctrl+C,
-then `qd` at the CDB prompt**. Do not close/force-kill the debugger or terminate
+If no hit occurs, interrupt with **Ctrl+C**, then enter **`.detach /h` followed
+by `q`** at the CDB prompt. Do not close/force-kill the debugger or terminate
 the NVIDIA process. The runner intentionally has no force-kill timeout. No
 `NVFBC_TRACE_COMPLETE` means no completed observation, not capture success.
 Overlay target/monitor selection can fail before NvFBC loads or reaches this
@@ -123,5 +138,5 @@ return value to bypass invalidation: the capture object may no longer be usable.
 
 Command references: [CDB options](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/cdb-command-line-options),
 [hardware breakpoints](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/ba--break-on-access-),
-[quit and detach](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/qd--quit-and-detach-),
+[handled detach](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-detach--detach-from-process-),
 [script files](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-----------------------a---run-script-file-).

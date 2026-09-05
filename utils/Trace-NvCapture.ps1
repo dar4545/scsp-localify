@@ -113,15 +113,15 @@ Save-LogSnapshot 'before'
 @'
 .expr /s masm
 sxe -c "$$><arm.txt;g" ld:NvFBC64.dll
-sxe -c "bc 0;g" ud:NvFBC64.dll
 .foreach (captureModule {lm 1mo m NvFBC64}) { $$><arm.txt }
-.echo NVFBC_TRACE_WAITING: start one recording; Ctrl+C then qd cancels safely.
+.echo NVFBC_TRACE_WAITING: start one recording (cancel with Ctrl+C then .detach /h and q).
 g
 '@ | Set-Content -LiteralPath (Join-Path $bundle 'start.txt') -Encoding ASCII
 
 @'
-.if ((by(NvFBC64+0x2b010) != 0xc7) | (by(NvFBC64+0x2b011) != 5) | (dwo(NvFBC64+0x2b016) != 0xfffffffd)) { .echo NVFBC_TRACE_ABORT: instruction fingerprint mismatch; qd }
-ba0 e 1 /1 NvFBC64+0x2b010 ".echo NVFBC_INVALIDATE; .time; .printf \"core=%p info=%p frame=%ux%u max=%ux%u flag14=%x internal24_before=%08x internal24_now=%08x plugin=%p\n\", @rsi, @r12, dwo(@r12), dwo(@r12+4), dwo(@rsi+0x1c), dwo(@rsi+0x20), dwo(@r12+0x14), @r14d, dwo(@r12+0x24), poi(@rsi+0x648); dd @r12 L10; kb 6; lmv m NvFBC64; .echo NVFBC_TRACE_COMPLETE; qd"
+.if ((by(NvFBC64+0x2b010) != 0xc7) | (by(NvFBC64+0x2b011) != 5) | (dwo(NvFBC64+0x2b016) != 0xfffffffd)) { .echo NVFBC_TRACE_ABORT: instruction fingerprint mismatch; .detach /h; q }
+sxe -c "bc 0;g" ud:NvFBC64
+ba0 e 1 /1 NvFBC64+0x2b010 ".echo NVFBC_INVALIDATE; .time; .printf \"core=%p info=%p frame=%ux%u max=%ux%u flag14=%x internal24_before=%08x internal24_now=%08x plugin=%p\\n\", @rsi, @r12, dwo(@r12), dwo(@r12+4), dwo(@rsi+0x1c), dwo(@rsi+0x20), dwo(@r12+0x14), @r14d, dwo(@r12+0x24), poi(@rsi+0x648); dd @r12 L10; kb 6; lmv m NvFBC64; .echo NVFBC_TRACE_COMPLETE; .detach /h; q"
 .echo NVFBC_TRACE_ARMED
 bl
 '@ | Set-Content -LiteralPath (Join-Path $bundle 'arm.txt') -Encoding ASCII
@@ -135,11 +135,11 @@ if (-not $Attach) {
 $currentProcess = Get-Process -Id $CaptureProcessId
 if ($currentProcess.StartTime.ToUniversalTime() -ne $captureStart) { throw 'Capture process restarted; rerun with its current PID.' }
 if ((Get-FileHash -LiteralPath $nvfbcPath -Algorithm SHA256).Hash -ne $nvfbcHash) { throw 'NvFBC changed during preparation.' }
-Write-Warning 'Debugger attach briefly pauses NVIDIA capture. On the first invalidation it logs and detaches. To cancel: Ctrl+C, then qd at the CDB prompt. Do not force-kill CDB.'
+Write-Warning 'Debugger attach briefly pauses NVIDIA capture. On the first invalidation it logs and detaches. To cancel: Ctrl+C, then .detach /h followed by q at the CDB prompt. Do not force-kill CDB.'
 Push-Location -LiteralPath $bundle
 try {
-    # -pd/qd leave the target alive; no software breakpoint or return-value patch.
-    & $CdbPath -p $CaptureProcessId -pd -G -sins -noshell -nosqm -logo trace.log -cf start.txt
+    # Explicit handled detach consumes our hardware exception; no return-value patch.
+    & $CdbPath -p $CaptureProcessId -pd -G -sins -y . -noshell -nosqm -logo trace.log -cf start.txt
     $debuggerExit = $LASTEXITCODE
 }
 finally {
