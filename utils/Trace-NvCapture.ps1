@@ -17,10 +17,12 @@ param(
     [int]$CaptureProcessId,
     [switch]$Attach,
     [switch]$FirstGrab,
+    [switch]$DriverCapacity,
     [string]$CdbPath
 )
 
 $ErrorActionPreference = 'Stop'
+if ($FirstGrab -and $DriverCapacity) { throw 'Select only one probe: FirstGrab or DriverCapacity.' }
 if (-not [Environment]::Is64BitProcess) { throw 'Run this script in 64-bit PowerShell.' }
 $gamePath = (Resolve-Path -LiteralPath $GameDirectory).Path
 if (-not (Test-Path -LiteralPath (Join-Path $gamePath 'imasscprism.exe') -PathType Leaf)) {
@@ -45,6 +47,16 @@ if ((Get-FileHash -LiteralPath $capcore[0].FileName -Algorithm SHA256).Hash -ne 
 }
 foreach ($module in $captureModules | Where-Object { $_.ModuleName -ieq 'NvFBC64.dll' }) {
     if ($module.FileName -ine $nvfbcPath) { throw 'Unexpected loaded NvFBC64.dll path.' }
+}
+$driverPath = Join-Path $env:WINDIR 'System32\DriverStore\FileRepository\nvmdi.inf_amd64_97fbf7e42e9512b0\nvd3dumx.dll'
+$driverHash = 'A33433386F7FA6A9450E494B70BA7359F53803DB48A2440AF58C524BF87D640A'
+if ($DriverCapacity) {
+    if ((Get-FileHash -LiteralPath $driverPath -Algorithm SHA256).Hash -ne $driverHash) {
+        throw 'Unsupported nvd3dumx.dll. Re-inspect its capacity predicate before tracing.'
+    }
+    foreach ($module in $captureModules | Where-Object { $_.ModuleName -ieq 'nvd3dumx.dll' }) {
+        if ($module.FileName -ine $driverPath) { throw 'Unexpected loaded nvd3dumx.dll path.' }
+    }
 }
 if ($Attach) {
     if (-not $CdbPath -or -not (Test-Path -LiteralPath $CdbPath -PathType Leaf)) {
@@ -91,6 +103,7 @@ function Save-LogSnapshot([string]$Phase) {
 }
 
 $binaryPaths = @($nvfbcPath, $capcore[0].FileName, (Join-Path $gamePath 'dxgi.dll'), (Join-Path $gamePath 'version.dll'))
+if ($DriverCapacity) { $binaryPaths += $driverPath }
 $binaries = foreach ($path in $binaryPaths) {
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         $item = Get-Item -LiteralPath $path
@@ -101,7 +114,7 @@ $binaries = foreach ($path in $binaryPaths) {
     CollectedUtc = [DateTime]::UtcNow.ToString('o')
     CaptureProcessId = $CaptureProcessId
     CaptureProcessStartUtc = $captureStart.ToString('o')
-    Probe = $(if ($FirstGrab) { 'FirstGrab' } else { 'Invalidation' })
+    Probe = $(if ($DriverCapacity) { 'DriverCapacity' } elseif ($FirstGrab) { 'FirstGrab' } else { 'Invalidation' })
     GameDirectory = $gamePath
     Binaries = @($binaries)
     Modules = @($captureModules | Where-Object { $_.ModuleName -match '^(NvFBC64|capcore64|nvfp64)\.dll$' } | ForEach-Object {
@@ -112,18 +125,20 @@ Save-LogSnapshot 'before'
 
 # A module-load event arms the hardware breakpoint if NvFBC is currently unloaded.
 # Relative script names avoid embedding user paths in debugger command strings.
-@'
+$startScript = @'
 .expr /s masm
-sxe -c "$$><arm.txt;g" ld:NvFBC64.dll
-.foreach (captureModule {lm 1mo m NvFBC64}) { $$><arm.txt }
+sxe -c "$$><arm.txt;g" ld:%%MODULE%%.dll
+.foreach (captureModule {lm 1mo m %%MODULE%%}) { $$><arm.txt }
 .echo NVFBC_TRACE_WAITING: start one recording (cancel with Ctrl+C then .detach /h and q).
 g
-'@ | Set-Content -LiteralPath (Join-Path $bundle 'start.txt') -Encoding ASCII
+'@
 
 $probeOffset = '0x2b010'
+$probeModule = 'NvFBC64'
 $instructionCheck = '(by(NvFBC64+0x2b010) != 0xc7) | (by(NvFBC64+0x2b011) != 5) | (dwo(NvFBC64+0x2b016) != 0xfffffffd)'
 $incomingStatus = '@r14d'
 $probeLabel = 'NVFBC_INVALIDATE'
+$probeDetails = '.printf \"core=%p info=%p frame=%ux%u max=%ux%u flag14=%x internal24_before=%08x internal24_now=%08x plugin=%p\\n\", @rsi, @r12, dwo(@r12), dwo(@r12+4), dwo(@rsi+0x1c), dwo(@rsi+0x20), dwo(@r12+0x14), %%STATUS%%, dwo(@r12+0x24), poi(@rsi+0x648); dd @r12 L10'
 if ($FirstGrab) {
     # Before CheckGrabInfo logs/clears status; RSI/R12 already hold core/info.
     $probeOffset = '0x2af6f'
@@ -131,14 +146,22 @@ if ($FirstGrab) {
     $incomingStatus = 'dwo(@r12+0x24)'
     $probeLabel = 'NVFBC_FIRST_GRAB'
 }
+if ($DriverCapacity) {
+    $probeModule = 'nvd3dumx'
+    $probeOffset = '0x2ed5ad'
+    $instructionCheck = '(wo(nvd3dumx+0x2ed5ad) != 0x3b44) | (by(nvd3dumx+0x2ed5af) != 0xc0)'
+    $probeLabel = 'NVFBC_DRIVER_CAPACITY'
+    $probeDetails = '.printf \"object=%p surface=%p packed=%08x capacity_bytes=%u required_bytes=%u insufficient=%u\\n\", @r9, poi(@r9+0x2a90), dwo(poi(@r9+0x2a90)+0x30), @r8d, @eax, (@r8d < @eax)'
+}
 $armScript = @'
 .if (%%CHECK%%) { .echo NVFBC_TRACE_ABORT: instruction fingerprint mismatch; .detach /h; q }
-sxe -c "bc 0;g" ud:NvFBC64
-ba0 e 1 /1 NvFBC64+%%OFFSET%% ".echo %%LABEL%%; .time; .printf \"core=%p info=%p frame=%ux%u max=%ux%u flag14=%x internal24_before=%08x internal24_now=%08x plugin=%p\\n\", @rsi, @r12, dwo(@r12), dwo(@r12+4), dwo(@rsi+0x1c), dwo(@rsi+0x20), dwo(@r12+0x14), %%STATUS%%, dwo(@r12+0x24), poi(@rsi+0x648); dd @r12 L10; kb 6; lmv m NvFBC64; .echo NVFBC_TRACE_COMPLETE; .detach /h; q"
+sxe -c "bc 0;g" ud:%%MODULE%%
+ba0 e 1 /1 %%MODULE%%+%%OFFSET%% ".echo %%LABEL%%; .time; %%DETAILS%%; kb 6; lmv m %%MODULE%%; .echo NVFBC_TRACE_COMPLETE; .detach /h; q"
 .echo NVFBC_TRACE_ARMED
 bl
 '@
-$armScript.Replace('%%CHECK%%', $instructionCheck).Replace('%%OFFSET%%', $probeOffset).Replace('%%LABEL%%', $probeLabel).Replace('%%STATUS%%', $incomingStatus) |
+$startScript.Replace('%%MODULE%%', $probeModule) | Set-Content -LiteralPath (Join-Path $bundle 'start.txt') -Encoding ASCII
+$armScript.Replace('%%CHECK%%', $instructionCheck).Replace('%%OFFSET%%', $probeOffset).Replace('%%LABEL%%', $probeLabel).Replace('%%DETAILS%%', $probeDetails).Replace('%%STATUS%%', $incomingStatus).Replace('%%MODULE%%', $probeModule) |
     Set-Content -LiteralPath (Join-Path $bundle 'arm.txt') -Encoding ASCII
 
 Write-Host "Evidence bundle: $bundle"
@@ -150,6 +173,7 @@ if (-not $Attach) {
 $currentProcess = Get-Process -Id $CaptureProcessId
 if ($currentProcess.StartTime.ToUniversalTime() -ne $captureStart) { throw 'Capture process restarted; rerun with its current PID.' }
 if ((Get-FileHash -LiteralPath $nvfbcPath -Algorithm SHA256).Hash -ne $nvfbcHash) { throw 'NvFBC changed during preparation.' }
+if ($DriverCapacity -and (Get-FileHash -LiteralPath $driverPath -Algorithm SHA256).Hash -ne $driverHash) { throw 'NVIDIA driver changed during preparation.' }
 Write-Warning "Debugger attach briefly pauses NVIDIA capture. Probe $probeLabel logs once and detaches. To cancel: Ctrl+C, then .detach /h followed by q at the CDB prompt. Do not force-kill CDB."
 Push-Location -LiteralPath $bundle
 try {

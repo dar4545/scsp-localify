@@ -160,6 +160,39 @@ does not identify what first invalidated the session or exclude recovery elsewhe
 
 ## First live observation (2026-09-06)
 
+### Driver-capacity probe
+
+`-DriverCapacity` (mutually exclusive with `-FirstGrab`) traces the first call
+to the candidate capacity predicate in `nvd3dumx.dll`, still in the capture
+container. It logs once and detaches without modifying data or skipping a check.
+It may observe a sufficient buffer; completion alone does not prove failure.
+
+The inspected driver has SHA-256
+`A33433386F7FA6A9450E494B70BA7359F53803DB48A2440AF58C524BF87D640A`.
+At RVA `0x2ED5AD`, `cmp r8d,eax` compares available bytes against required bytes.
+The preceding instructions decode width and height minus one from a packed word
+at `[object+0x2A90]->+0x30` and compute
+`align_up(width * 4, 256) * height`. If capacity is smaller, `0x2ED5B8` stores
+`NVFBC_DRV_ERR_GRAB_RESOLUTION_CHANGED` at `object+0xF548`. Several caller paths
+copy that result to the frame-info status and set its invalidation flag.
+This is a concrete candidate producer, not yet a live-confirmed cause.
+
+The probe gates the exact driver path/hash and three-byte instruction
+`44 3B C0`. Deferred load, already-loaded, stale unloaded entry, unload/reload,
+post-detach execution, and the two existing probe modes passed disposable tests.
+Driver offsets must be re-inspected after a driver update.
+
+### Working comparison
+
+The first-grab trace at 01:54:54.133 captured **1440x2160**, not the requested
+1440x2560. It had `flag14=0`, incoming status zero, stored maxima 2560x1440 and
+null plugin. The corresponding recording saved 7258 frames / 121203 ms at
+01:56:55. A successful frame can therefore exceed the stored height alone;
+neither the stored pair nor absent plugin is sufficient to explain failure.
+It still fits the candidate byte budget, unlike the failed 2160x3840 frame.
+
+### Failing comparison
+
 At 00:36:40.879 UTC+8, the one-shot breakpoint captured the first invalidation
 for a 2160x3840 game frame. CDB reported `NVFBC_TRACE_COMPLETE`, detached, and
 exited successfully; the capture container and game remained running. A second
