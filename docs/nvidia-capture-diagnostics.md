@@ -1,0 +1,127 @@
+# NVIDIA capture: first-invalidation trace
+
+This is diagnostic tooling, not a fix. It does not rebuild or deploy `version.dll`,
+modify ReShade/NVIDIA binaries on disk, change settings, or override capture results.
+All generated evidence stays under the already-ignored `build/nvidia-capture/`.
+Logs can contain local paths and application details; inspect them before sharing.
+
+## What is established
+
+- The user confirmed 4K capture works without the installed ReShade stack. With it,
+  2560x1440 and 1440x2560 work; 3840x2160, 2160x3840 and 1620x2880 fail.
+- Do not classify a recording using only `RefreshSettings: Capture Proc WxH`.
+  The 23:13:59 session on 2026-09-05 initially advertised 1620x2880, but published
+  1440x2560 at 23:14:00.830 before the writer started. It is **not** evidence that
+  1620x2880 succeeded. Keep requested/advertised size separate from delivered size.
+- The game uses D3D12. `FBCToDx9` names NVIDIA's capture backend, not the game API.
+- The user reports Alt+Z opens inside the game at 1440p or below, but on the
+  first/other monitor above that boundary. The capture logs corroborate a change
+  in NVIDIA's target classification: the high-resolution state reports
+  `GetFullscreenState` with `0 x 0` and an empty process, whereas at 2560x1440
+  it identifies `imasscprism.exe` and enables UI redirection. This is evidence
+  of a shared routing/capture symptom, not proof of the rejecting predicate.
+- Capture buffer creation and setup succeed before the first grab invalidates.
+  Allocation failure, a hard 1440p ceiling, and ReShade core alone are not proven.
+  The installed stack also includes add-ons and a 1.5x internal rendering scale.
+- NvFBC executes in the capture `nvcontainer.exe`, not the game. Adding hooks to
+  Localify alone would not expose this first-grab state.
+
+## Prepare evidence without attaching
+
+Use 64-bit PowerShell, elevated if reading the capture process modules requires it.
+Identify the **current** CNTNR PID on `CFrameProviderFBCToDx9::Initialize` lines in
+`C:\ProgramData\NVIDIA Corporation\ShadowPlay\CaptureCore.log`; do not select the
+other container that merely relays NvFBC log messages. The script verifies that
+the selected process is `nvcontainer` with the expected `capcore64.dll` loaded.
+
+```powershell
+.\utils\Trace-NvCapture.ps1 -GameDirectory 'J:\DMM\SONGforPRISM' -CaptureProcessId 24628
+```
+
+The example PID is historical: replace it when the capture service restarts.
+This snapshots the available logs, records timestamps/hashes and prepares the
+debugger scripts. Missing/locked logs are recorded in the snapshot manifest.
+Copies are best-effort live snapshots, not an atomic cross-process timeline.
+
+## Trace one failure
+
+Requires Microsoft's **x64 CDB executable and its matching companion DLLs**, from
+[Debugging Tools for Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/debugger-download-tools).
+`dbghelp.dll` alone is not a debugger. This script installs nothing.
+The PowerShell parser, preparation mode and refusal paths have been exercised.
+The live CDB commands still need an integration check with a disposable fixture
+before the first NVIDIA attachment; no live trace has been captured yet.
+
+```powershell
+.\utils\Trace-NvCapture.ps1 -GameDirectory 'J:\DMM\SONGforPRISM' -CaptureProcessId 24628 `
+    -Attach -CdbPath 'C:\path\to\x64\cdb.exe'
+```
+
+Run in an interactive terminal. Wait for `NVFBC_TRACE_WAITING`, then attempt one
+recording with the known failing configuration. NvFBC is often unloaded while
+idle, so the module-load event arms the breakpoint when recording starts.
+`NVFBC_TRACE_ARMED` and the breakpoint listing confirm it was installed.
+The startup probe lists **loaded** modules only (`lm 1mo`); a stale unloaded
+NvFBC entry from an earlier recording must not arm an absolute hardware address.
+
+The trace uses a hardware execution breakpoint: it does not replace an instruction
+with INT3. It still briefly pauses NVIDIA's process at attachment, module events,
+and the first invalidation, so the trace can perturb timing. Do not attach during
+a recording you want to preserve. On the hit, CDB prints the state and uses `qd`
+to detach automatically. Do not treat success/failure while attached as a clean
+timing control. Do not attach a second debugger to the same process.
+
+If no hit occurs, or any error leaves a debugger prompt, cancel with **Ctrl+C,
+then `qd` at the CDB prompt**. Do not close/force-kill the debugger or terminate
+the NVIDIA process. The runner intentionally has no force-kill timeout. No
+`NVFBC_TRACE_COMPLETE` means no completed observation, not capture success.
+Overlay target/monitor selection can fail before NvFBC loads or reaches this
+branch. A no-hit trace cannot distinguish those earlier failures; preserve the
+snapshot logs and investigate UI redirection/presentation tracking next.
+
+## Version gate and breakpoint meaning
+
+The script refuses other binary hashes. Re-inspect after a driver/app update;
+do not just change the expected hash to make an old offset run.
+
+| Binary | Inspected version | SHA-256 |
+| --- | --- | --- |
+| System32/NvFBC64.dll | 6.14.15.9649 | `A702F57279CC0A916D2FE1FBE6833FB5821C8FEDE22C6CBA6CDA4CE5978AD56F` |
+| NVIDIA App/ShadowPlay/capcore64.dll | 11.0.8.299 | `1A23213C32E9E4514D4DAC6A34A6AFC47633990C0DF6DB544FB910B906787234` |
+
+`NvFBC64+0x2B010` is the generic `CheckGrabInfo` invalidation branch, after a
+possible maximum-dimension update but before its state is lost. It is not the
+separate `TargetPID invalid` branch. Registers and offsets below come from this
+binary's assembly, not an assumed public SDK struct layout.
+
+| Output | Meaning at this breakpoint |
+| --- | --- |
+| `RSI` / `core` | Capture core pointer |
+| `R12` / `info` | Private frame information pointer |
+| `frame` | DWORD width/height at `info+0`, `info+4` |
+| `max` | Stored maximum at `core+0x1C`, `core+0x20` |
+| `flag14` | Nonzero DWORD at `info+0x14` entering this invalidation path; exact field name unverified |
+| `internal24_before` | Incoming driver-internal status preserved in `R14D` |
+| `internal24_now` | Current DWORD at `info+0x24`, potentially changed during validation |
+| `plugin` | Pointer at `core+0x648`, used by the optional max-update call |
+
+The trace includes 64 bytes of frame information, a short stack and loaded-module
+details. If frame dimensions exceed stored maxima and `plugin` is nonzero, the
+max-update branch was eligible; this does **not** establish its return value or
+prove an undersized allocation. Do not equate `internal24` blindly with the public
+SDK's diagnostic enum. Use the corresponding installed DLL's status mapping.
+
+The inspected `capcore64+0x375D0` error handler retries through ten invalidations
+without a local recreation call. That explains the repeated log entries, but
+does not identify what first invalidated the session or exclude recovery elsewhere.
+
+Next analysis: correlate this state with the saved capture and UI-redirection
+timeline. If no hit occurs, or the driver status does not explain the trigger,
+trace D3D12 present/resource lifecycle, window/output association and add-on
+interactions in the game as a separate experiment. Do not patch a
+return value to bypass invalidation: the capture object may no longer be usable.
+
+Command references: [CDB options](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/cdb-command-line-options),
+[hardware breakpoints](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/ba--break-on-access-),
+[quit and detach](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/qd--quit-and-detach-),
+[script files](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-----------------------a---run-script-file-).
