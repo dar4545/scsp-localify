@@ -1,4 +1,5 @@
 #include <stdinclude.hpp>
+#include "tools/mvDepth.hpp"
 #include <scgui/scGUILoop.hpp>
 
 #include <minizip/unzip.h>
@@ -194,6 +195,9 @@ namespace
 
 			if (document.HasMember("enableConsole")) {
 				g_enable_console = document["enableConsole"].GetBool();
+			}
+			if (document.HasMember("preserveMvDepth") && document["preserveMvDepth"].IsBool()) {
+				mv_depth::enabled = document["preserveMvDepth"].GetBool();
 			}
 			if (document.HasMember("localifyBasePath")) {
 				g_localify_base = document["localifyBasePath"].GetString();

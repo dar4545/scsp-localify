@@ -162,3 +162,8 @@ resources/text_dumper/bin
 # agent files
 .sisyphus/
 AGENTS.md
+
+# Local MV depth investigation artifacts
+/docs/mv-depth.md
+/tests/mv_depth_test.cpp
+/tests/run_mv_depth_tests.ps1

@@ -18,6 +18,7 @@
 #include <rapidjson/filewritestream.h>
 
 #include "tools/unsafe.hpp"
+#include "tools/mvDepth.hpp"
 
 //using namespace std;
 
@@ -2363,6 +2364,8 @@ namespace
 
 	HOOK_ORIG_TYPE MainThreadDispatcher_LateUpdate_orig;
 	void MainThreadDispatcher_LateUpdate_hook(void* _this, void* method) {
+		auto controller = mv_depth::enabled && timelineClockGcHandle ? il2cpp_gchandle_get_target(timelineClockGcHandle) : nullptr;
+		mv_depth::Update(controller && Object_IsNativeObjectAlive && Object_IsNativeObjectAlive(controller) ? controller : nullptr);
 		try {
 			auto it = mainThreadTasks.begin();
 			while (it != mainThreadTasks.end()) {
@@ -3980,6 +3983,7 @@ namespace
 		ADD_HOOK_ADDR(PRISM.Adapters.dll, PRISM.Adapters.CostumeChange, CostumeChangeViewModel, RefreshViewModels, 0);
 		ADD_HOOK_ADDR(PRISM.Adapters.dll, PRISM.Adapters.CostumeChange, CostumeChangeViewModel, ModifyPreview, 1);
 
+		mv_depth::Install();
 		tools::AddNetworkingHooks();
 
 		LoadReplacementTextures();

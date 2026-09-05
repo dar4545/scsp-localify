@@ -1,5 +1,6 @@
 {
   "enableConsole": true,
+  "preserveMvDepth": true,
   "enableVSync": false,
   "maxFps": 60,
   "3DResolutionScale": 1.0,
