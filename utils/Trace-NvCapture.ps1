@@ -7,6 +7,7 @@ Snapshots capture evidence and optionally traces the first NvFBC invalidation.
 Without -Attach, only writes an evidence bundle under the ignored build directory.
 The optional CDB session uses one hardware execution breakpoint, then detaches.
 No game/NVIDIA DLLs, settings, or return values are patched.
+ExperimentalAllocation4K explicitly opts into a one-shot session-memory change.
 #>
 [CmdletBinding()]
 param(
@@ -18,11 +19,14 @@ param(
     [switch]$Attach,
     [switch]$FirstGrab,
     [switch]$DriverCapacity,
+    [switch]$ExperimentalAllocation4K,
     [string]$CdbPath
 )
 
 $ErrorActionPreference = 'Stop'
-if ($FirstGrab -and $DriverCapacity) { throw 'Select only one probe: FirstGrab or DriverCapacity.' }
+if (([int]$FirstGrab.IsPresent + [int]$DriverCapacity.IsPresent + [int]$ExperimentalAllocation4K.IsPresent) -gt 1) {
+    throw 'Select only one probe: FirstGrab, DriverCapacity, or ExperimentalAllocation4K.'
+}
 if (-not [Environment]::Is64BitProcess) { throw 'Run this script in 64-bit PowerShell.' }
 $gamePath = (Resolve-Path -LiteralPath $GameDirectory).Path
 if (-not (Test-Path -LiteralPath (Join-Path $gamePath 'imasscprism.exe') -PathType Leaf)) {
@@ -114,7 +118,7 @@ $binaries = foreach ($path in $binaryPaths) {
     CollectedUtc = [DateTime]::UtcNow.ToString('o')
     CaptureProcessId = $CaptureProcessId
     CaptureProcessStartUtc = $captureStart.ToString('o')
-    Probe = $(if ($DriverCapacity) { 'DriverCapacity' } elseif ($FirstGrab) { 'FirstGrab' } else { 'Invalidation' })
+    Probe = $(if ($ExperimentalAllocation4K) { 'ExperimentalAllocation4K' } elseif ($DriverCapacity) { 'DriverCapacity' } elseif ($FirstGrab) { 'FirstGrab' } else { 'Invalidation' })
     GameDirectory = $gamePath
     Binaries = @($binaries)
     Modules = @($captureModules | Where-Object { $_.ModuleName -match '^(NvFBC64|capcore64|nvfp64)\.dll$' } | ForEach-Object {
@@ -153,6 +157,14 @@ if ($DriverCapacity) {
     $probeLabel = 'NVFBC_DRIVER_CAPACITY'
     $probeDetails = '.printf \"object=%p surface=%p packed=%08x capacity_bytes=%u required_bytes=%u insufficient=%u\\n\", @r9, poi(@r9+0x2a90), dwo(poi(@r9+0x2a90)+0x30), @r8d, @eax, (@r8d < @eax)'
 }
+if ($ExperimentalAllocation4K) {
+    # Before either maximum is read for allocation. Never change reported capacity
+    # on an existing allocation, skip a check, or modify another source state.
+    $probeOffset = '0x29ae7'
+    $instructionCheck = '(dwo(NvFBC64+0x29ae7) != 0x8b1c4b8b) | (wo(NvFBC64+0x29aeb) != 0x2043)'
+    $probeLabel = 'NVFBC_EXPERIMENTAL_ALLOCATION_4K'
+    $probeDetails = '.printf \"core=%p allocation_max_before=%ux%u\\n\", @rbx, dwo(@rbx+0x1c), dwo(@rbx+0x20); .if ((dwo(@rbx+0x1c) != 0n2560) | (dwo(@rbx+0x20) != 0n1440)) { .echo NVFBC_OVERRIDE_REFUSED: unexpected original dimensions; .detach /h; q }; ed @rbx+0x1c 0n3840 0n2160; .if ((dwo(@rbx+0x1c) != 0n3840) | (dwo(@rbx+0x20) != 0n2160)) { ed @rbx+0x1c 0n2560 0n1440; .echo NVFBC_OVERRIDE_FAILED: restoration attempted; .detach /h; q }; .printf \"allocation_max_after=%ux%u expected_allocation_bytes=33423360\\n\", dwo(@rbx+0x1c), dwo(@rbx+0x20)'
+}
 $armScript = @'
 .if (%%CHECK%%) { .echo NVFBC_TRACE_ABORT: instruction fingerprint mismatch; .detach /h; q }
 sxe -c "bc 0;g" ud:%%MODULE%%
@@ -175,6 +187,9 @@ if ($currentProcess.StartTime.ToUniversalTime() -ne $captureStart) { throw 'Capt
 if ((Get-FileHash -LiteralPath $nvfbcPath -Algorithm SHA256).Hash -ne $nvfbcHash) { throw 'NvFBC changed during preparation.' }
 if ($DriverCapacity -and (Get-FileHash -LiteralPath $driverPath -Algorithm SHA256).Hash -ne $driverHash) { throw 'NVIDIA driver changed during preparation.' }
 Write-Warning "Debugger attach briefly pauses NVIDIA capture. Probe $probeLabel logs once and detaches. To cancel: Ctrl+C, then .detach /h followed by q at the CDB prompt. Do not force-kill CDB."
+if ($ExperimentalAllocation4K) {
+    Write-Warning 'EXPERIMENT: changes two session-memory DWORDs from 2560x1440 to 3840x2160 before allocation. Not a permanent fix; recording may still fail. Use only with explicit approval and recording stopped.'
+}
 Push-Location -LiteralPath $bundle
 try {
     # Explicit handled detach consumes our hardware exception; no return-value patch.

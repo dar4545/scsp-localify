@@ -2,6 +2,8 @@
 
 This is diagnostic tooling, not a fix. It does not rebuild or deploy `version.dll`,
 modify ReShade/NVIDIA binaries on disk, change settings, or override capture results.
+The explicitly opt-in `-ExperimentalAllocation4K` mode below changes two session
+memory fields before allocation; the other modes remain read-only.
 All generated evidence stays under the already-ignored `build/nvidia-capture/`.
 Logs can contain local paths and application details; inspect them before sharing.
 
@@ -206,10 +208,41 @@ this path inadequate while the reported no-ReShade baseline works remains open.
 
 A candidate corrective experiment is to increase the session's stored dimensions
 before this allocation, allowing its normal allocation and validation to run.
-This has **not** been applied or validated. It changes process memory, unlike
-the existing read-only probes, and needs explicit approval before live use.
+The `-ExperimentalAllocation4K` switch implements this one-shot experiment. It
+changes process memory, unlike the read-only probes, and needs explicit approval
+before live use. The user requested the test procedure, then confirmed step 1
+(ReShade enabled, 2160x3840, recording stopped) before preparation on 2026-09-06.
+No live outcome is established yet.
 Do not increase only the driver's reported capacity or suppress its rejection:
 neither operation would allocate the missing storage. No permanent fix is claimed.
+
+The experiment gates the same NvFBC/capcore hashes and the six instruction bytes
+`8B 4B 1C 8B 43 20` at `NvFBC64+0x29AE7`, before either allocation dimension is
+read. It refuses any original dimensions other than exactly 2560x1440. On the
+first hit only, it writes 3840x2160 to `core+0x1C/+0x20`, verifies readback, and
+detaches handled. NvFBC then performs its normal allocation, whose expected
+rotation-safe size is 33423360 bytes. This expected number is not an observation
+of successful allocation or recording. No capacity field, return value, or
+validation branch is overridden. Changed session fields remain until the session
+is destroyed; detaching does not restore them. Stop recording before a control
+run and confirm that a fresh session again reports the original dimensions.
+
+Disposable fixture checks cover preloaded, deferred-load, stale-unloaded, and
+unload/reload cases, field readback and size calculation, successful post-detach
+execution without a second override, plus regression checks of all read-only
+modes. An unexpected-dimensions fixture also confirmed refusal without modifying
+either field and successful execution after detach. Fixtures remain ignored
+local artifacts.
+
+```powershell
+.\utils\Trace-NvCapture.ps1 -GameDirectory 'J:\DMM\SONGforPRISM' -CaptureProcessId 24628 `
+    -ExperimentalAllocation4K -Attach -CdbPath '.\build\debugger\runtime\amd64\cdb.exe'
+```
+
+Use the current capture PID. Wait for `NVFBC_TRACE_WAITING`, start one recording,
+then stop after 10-15 seconds if it continues. Verify the saved playable file,
+input versus encoded dimensions, and capture log; completion of the memory edit
+alone is not evidence of a fix. Compare a fresh session without the override.
 
 ### Working comparison
 
