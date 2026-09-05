@@ -96,6 +96,34 @@ snapshot logs and investigate UI redirection/presentation tracking next.
 
 ## Version gate and breakpoint meaning
 
+### Compare a working first grab
+
+Add `-FirstGrab` to the same command to capture the first non-null frame-info
+entry into `CheckGrabInfo`, whether or not it will invalidate. It stops at
+`NvFBC64+0x2AF6F` before the incoming status is saved/cleared; both printed
+`internal24` values therefore read the incoming field. This is a first attempt,
+not necessarily the first delivered frame. Confirm recording success separately
+from the capture log. The existing invalidation probe remains the default.
+
+This mode checks the exact five-byte instruction `45 8B 74 24 24`, uses the same
+one-shot hardware breakpoint and handled detach, and records its mode in metadata.
+Disposable fixture checks passed for preloaded, delayed-load, stale-unloaded and
+unload/reload cases, including executing the probed instruction after detach.
+The default invalidation mode also passed a regression fixture check.
+
+For the next comparison, keep ReShade/add-ons, orientation, monitor and rendering
+scale unchanged; change only the game resolution to the known-working
+1440x2560. Stop the short recording manually after the debugger detaches if it
+continues recording. Do not infer success from the debugger's completion marker.
+
+Static follow-up: `GetMaxRes` enumerates modes through the imported display-mode
+API at `0x27305`/`0x2736D`, selects larger aligned-buffer footprints at
+`0x27310`-`0x27336`, and permits optional plugin overrides. The first-grab private
+driver call is reached through wrapper `0x9F470`, which resolves interface ID
+`0x0523AA9F` and invokes it at `0x9F518`. The returned frame-info is subsequently
+passed to `CheckGrabInfo` at `0x2AB2A`. These observations locate useful comparison
+points; they do not identify the driver-side rejection predicate.
+
 The script refuses other binary hashes. Re-inspect after a driver/app update;
 do not just change the expected hash to make an old offset run.
 

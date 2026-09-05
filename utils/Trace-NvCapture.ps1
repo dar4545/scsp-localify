@@ -16,6 +16,7 @@ param(
     [ValidateRange(1, 2147483647)]
     [int]$CaptureProcessId,
     [switch]$Attach,
+    [switch]$FirstGrab,
     [string]$CdbPath
 )
 
@@ -100,6 +101,7 @@ $binaries = foreach ($path in $binaryPaths) {
     CollectedUtc = [DateTime]::UtcNow.ToString('o')
     CaptureProcessId = $CaptureProcessId
     CaptureProcessStartUtc = $captureStart.ToString('o')
+    Probe = $(if ($FirstGrab) { 'FirstGrab' } else { 'Invalidation' })
     GameDirectory = $gamePath
     Binaries = @($binaries)
     Modules = @($captureModules | Where-Object { $_.ModuleName -match '^(NvFBC64|capcore64|nvfp64)\.dll$' } | ForEach-Object {
@@ -118,13 +120,26 @@ sxe -c "$$><arm.txt;g" ld:NvFBC64.dll
 g
 '@ | Set-Content -LiteralPath (Join-Path $bundle 'start.txt') -Encoding ASCII
 
-@'
-.if ((by(NvFBC64+0x2b010) != 0xc7) | (by(NvFBC64+0x2b011) != 5) | (dwo(NvFBC64+0x2b016) != 0xfffffffd)) { .echo NVFBC_TRACE_ABORT: instruction fingerprint mismatch; .detach /h; q }
+$probeOffset = '0x2b010'
+$instructionCheck = '(by(NvFBC64+0x2b010) != 0xc7) | (by(NvFBC64+0x2b011) != 5) | (dwo(NvFBC64+0x2b016) != 0xfffffffd)'
+$incomingStatus = '@r14d'
+$probeLabel = 'NVFBC_INVALIDATE'
+if ($FirstGrab) {
+    # Before CheckGrabInfo logs/clears status; RSI/R12 already hold core/info.
+    $probeOffset = '0x2af6f'
+    $instructionCheck = '(dwo(NvFBC64+0x2af6f) != 0x24748b45) | (by(NvFBC64+0x2af73) != 0x24)'
+    $incomingStatus = 'dwo(@r12+0x24)'
+    $probeLabel = 'NVFBC_FIRST_GRAB'
+}
+$armScript = @'
+.if (%%CHECK%%) { .echo NVFBC_TRACE_ABORT: instruction fingerprint mismatch; .detach /h; q }
 sxe -c "bc 0;g" ud:NvFBC64
-ba0 e 1 /1 NvFBC64+0x2b010 ".echo NVFBC_INVALIDATE; .time; .printf \"core=%p info=%p frame=%ux%u max=%ux%u flag14=%x internal24_before=%08x internal24_now=%08x plugin=%p\\n\", @rsi, @r12, dwo(@r12), dwo(@r12+4), dwo(@rsi+0x1c), dwo(@rsi+0x20), dwo(@r12+0x14), @r14d, dwo(@r12+0x24), poi(@rsi+0x648); dd @r12 L10; kb 6; lmv m NvFBC64; .echo NVFBC_TRACE_COMPLETE; .detach /h; q"
+ba0 e 1 /1 NvFBC64+%%OFFSET%% ".echo %%LABEL%%; .time; .printf \"core=%p info=%p frame=%ux%u max=%ux%u flag14=%x internal24_before=%08x internal24_now=%08x plugin=%p\\n\", @rsi, @r12, dwo(@r12), dwo(@r12+4), dwo(@rsi+0x1c), dwo(@rsi+0x20), dwo(@r12+0x14), %%STATUS%%, dwo(@r12+0x24), poi(@rsi+0x648); dd @r12 L10; kb 6; lmv m NvFBC64; .echo NVFBC_TRACE_COMPLETE; .detach /h; q"
 .echo NVFBC_TRACE_ARMED
 bl
-'@ | Set-Content -LiteralPath (Join-Path $bundle 'arm.txt') -Encoding ASCII
+'@
+$armScript.Replace('%%CHECK%%', $instructionCheck).Replace('%%OFFSET%%', $probeOffset).Replace('%%LABEL%%', $probeLabel).Replace('%%STATUS%%', $incomingStatus) |
+    Set-Content -LiteralPath (Join-Path $bundle 'arm.txt') -Encoding ASCII
 
 Write-Host "Evidence bundle: $bundle"
 if (-not $Attach) {
@@ -135,7 +150,7 @@ if (-not $Attach) {
 $currentProcess = Get-Process -Id $CaptureProcessId
 if ($currentProcess.StartTime.ToUniversalTime() -ne $captureStart) { throw 'Capture process restarted; rerun with its current PID.' }
 if ((Get-FileHash -LiteralPath $nvfbcPath -Algorithm SHA256).Hash -ne $nvfbcHash) { throw 'NvFBC changed during preparation.' }
-Write-Warning 'Debugger attach briefly pauses NVIDIA capture. On the first invalidation it logs and detaches. To cancel: Ctrl+C, then .detach /h followed by q at the CDB prompt. Do not force-kill CDB.'
+Write-Warning "Debugger attach briefly pauses NVIDIA capture. Probe $probeLabel logs once and detaches. To cancel: Ctrl+C, then .detach /h followed by q at the CDB prompt. Do not force-kill CDB."
 Push-Location -LiteralPath $bundle
 try {
     # Explicit handled detach consumes our hardware exception; no return-value patch.
@@ -149,6 +164,6 @@ finally {
 if ($debuggerExit -ne 0) { throw "CDB exited with code $debuggerExit. Inspect $bundle\trace.log." }
 $tracePath = Join-Path $bundle 'trace.log'
 if (-not (Test-Path -LiteralPath $tracePath) -or -not (Select-String -LiteralPath $tracePath -Pattern '^NVFBC_TRACE_COMPLETE\s*$' -Quiet)) {
-    Write-Warning 'No completed invalidation trace. This is not evidence of a successful capture.'
+    Write-Warning 'No completed trace. This is not evidence of a successful capture.'
 }
 Write-Host "Evidence bundle: $bundle"
