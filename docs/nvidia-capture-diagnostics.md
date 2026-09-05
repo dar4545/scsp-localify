@@ -212,8 +212,8 @@ The `-ExperimentalAllocation4K` switch implements this one-shot experiment. It
 changes process memory, unlike the read-only probes, and needs explicit approval
 before live use. The user requested the test procedure, then confirmed step 1
 (ReShade enabled, 2160x3840, recording stopped) before preparation on 2026-09-06.
-The first live outcome is recorded below; an unmodified follow-up control remains
-pending.
+The successful live outcome and failed unmodified follow-up control are recorded
+below.
 Do not increase only the driver's reported capacity or suppress its rejection:
 neither operation would allocate the missing storage. No permanent fix is claimed.
 
@@ -273,7 +273,22 @@ This is evidence that correcting the allocation inputs enables the failing
 configuration to record. It is not a permanent fix or an explanation of why the
 installed ReShade stack selects this inadequate path. The session was destroyed
 at 03:10:47.983; no debugger remains attached. A same-settings, fresh-session
-control without the override was requested next. No DLL was rebuilt or deployed.
+control without the override was run next. No DLL was rebuilt or deployed.
+
+At 03:13:15.808 the control again requested 2160x3840 input/output for the same
+game PID 75060. No debugger was attached and no override was applied. A fresh
+NvFBC session was created; allocation returned status zero at 03:13:16.623, but
+the first grab invalidated at 03:13:16.626 and repeated until capture stopped.
+The user confirmed immediate failure. The read-only snapshot
+`build/nvidia-capture/20260905T191407350Z-66ae31c5/before/` preserves this log and
+the preceding successful recording's completion.
+
+Together with the earlier direct capacity comparison, this failure/success/failure
+sequence strongly supports insufficient allocation as the actionable cause of
+the observed capture rejection. The follow-up control did not resample the private
+driver capacity/status fields, so its exact byte budget is not a new measurement.
+The temporary experiment is complete; a maintainable fix still needs to arrange
+adequate allocation without a one-shot debugger or bypassing safety checks.
 
 ### Working comparison
 
