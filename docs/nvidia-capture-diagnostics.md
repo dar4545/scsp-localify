@@ -175,12 +175,41 @@ at `[object+0x2A90]->+0x30` and compute
 `align_up(width * 4, 256) * height`. If capacity is smaller, `0x2ED5B8` stores
 `NVFBC_DRV_ERR_GRAB_RESOLUTION_CHANGED` at `object+0xF548`. Several caller paths
 copy that result to the frame-info status and set its invalidation flag.
-This is a concrete candidate producer, not yet a live-confirmed cause.
+The live comparison below confirms this predicate rejects the failing capture.
 
 The probe gates the exact driver path/hash and three-byte instruction
 `44 3B C0`. Deferred load, already-loaded, stale unloaded entry, unload/reload,
 post-detach execution, and the two existing probe modes passed disposable tests.
 Driver offsets must be re-inspected after a driver update.
+
+### Confirmed allocation mismatch
+
+The capacity trace at 02:35:31.895 sampled a successful 1440x2560 recording:
+`capacity_bytes=15073280 required_bytes=15073280 insufficient=0`. That recording
+saved 8108 frames / 135322 ms. It occurred before the user switched to 2160x3840,
+so it must not be described as the failing sample.
+
+After rearming, the 02:43:29.109 trace sampled the failing 2160x3840 capture:
+`capacity_bytes=15073280 required_bytes=33423360 insufficient=1`, packed dimensions
+`0x021BCEFF`. Both debuggers logged completion and detached. The raw bundles are
+`build/nvidia-capture/20260905T183113689Z-3eb427bc/` and
+`build/nvidia-capture/20260905T184002214Z-c2b51bc3/`, respectively.
+
+NvFBC's allocation calculation at `0x29AE7`-`0x29B13` explains the exact capacity:
+it computes both `align_up(maxWidth*4,256)*maxHeight` and
+`align_up(maxHeight*4,256)*maxWidth`, taking the larger. With stored dimensions
+2560x1440 these are 14745600 and 15073280 bytes. It writes the chosen size into
+the private creation arguments at `0x29BFE` and calls the driver at `0x29CF3`.
+This establishes a too-small allocation derived from the stored display limit,
+not an out-of-memory allocation failure. Why the ReShade configuration makes
+this path inadequate while the reported no-ReShade baseline works remains open.
+
+A candidate corrective experiment is to increase the session's stored dimensions
+before this allocation, allowing its normal allocation and validation to run.
+This has **not** been applied or validated. It changes process memory, unlike
+the existing read-only probes, and needs explicit approval before live use.
+Do not increase only the driver's reported capacity or suppress its rejection:
+neither operation would allocate the missing storage. No permanent fix is claimed.
 
 ### Working comparison
 
