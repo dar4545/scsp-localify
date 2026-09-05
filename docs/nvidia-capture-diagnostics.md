@@ -212,7 +212,8 @@ The `-ExperimentalAllocation4K` switch implements this one-shot experiment. It
 changes process memory, unlike the read-only probes, and needs explicit approval
 before live use. The user requested the test procedure, then confirmed step 1
 (ReShade enabled, 2160x3840, recording stopped) before preparation on 2026-09-06.
-No live outcome is established yet.
+The first live outcome is recorded below; an unmodified follow-up control remains
+pending.
 Do not increase only the driver's reported capacity or suppress its rejection:
 neither operation would allocate the missing storage. No permanent fix is claimed.
 
@@ -243,6 +244,36 @@ Use the current capture PID. Wait for `NVFBC_TRACE_WAITING`, start one recording
 then stop after 10-15 seconds if it continues. Verify the saved playable file,
 input versus encoded dimensions, and capture log; completion of the memory edit
 alone is not evidence of a fix. Compare a fresh session without the override.
+
+### Successful allocation experiment (03:10, 2026-09-06)
+
+The one-shot override hit at 03:10:35.362 UTC+8 and verified the stored dimensions
+changing from 2560x1440 to 3840x2160. CDB logged completion, detached, and exited
+successfully. Normal capture-buffer creation returned status zero at 03:10:35.453.
+The expected allocation is 33423360 bytes; this run did not directly sample the
+driver's resulting capacity field.
+
+With the user's 2160x3840/ReShade configuration, NVIDIA recorded and saved 750
+video frames (approximately 12.5 seconds) before the user stopped it. Capture and
+encoder logs both reported 2160x3840, and the saved AV1 MP4 independently reported
+2160x3840, 750 frames, 12.508644 seconds, and 82946352 bytes. A full FFmpeg decode
+using `-c:v av1_cuvid -xerror` completed with all 750 frames and exit zero. The
+installed software `libaom-av1` decoder rejected the bitstream; that decoder's
+failure must not be confused with the successful hardware decoding result.
+
+The raw bundle is `build/nvidia-capture/20260905T190840891Z-4bc9b278/`. The file is
+`C:\Users\home\Videos\NVIDIA\imasscprism.exe\imasscprism.exe 2026.09.06 - 03.10.34.57.mp4`.
+The automatic after-snapshot happened at debugger detachment, before recording
+ended; the save/decode results above were verified afterward against the live
+log and saved file. There was no first-grab invalidation in this recording.
+Teardown logged some unload/worker errors after the file was finalized, but
+reported successful capture-buffer destruction and zero unreleased NvFBC objects.
+
+This is evidence that correcting the allocation inputs enables the failing
+configuration to record. It is not a permanent fix or an explanation of why the
+installed ReShade stack selects this inadequate path. The session was destroyed
+at 03:10:47.983; no debugger remains attached. A same-settings, fresh-session
+control without the override was requested next. No DLL was rebuilt or deployed.
 
 ### Working comparison
 
