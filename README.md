@@ -34,6 +34,8 @@
 - 实时查看并覆盖场景光照 **(在 GUI 中修改)**
 - 运行时模型贴图提取和替换
 - 身体姿势数据复制
+- Photo Studio 内容解锁
+- Runway 动作覆盖（包含未解锁内容）
 
 
 
@@ -58,6 +60,7 @@
 | blockOutOfFocus            | Bool                                     | `true`                                 | 拦截窗口失焦事件<br>切换到其它窗口后不会触发游戏暂停 |
 | baseFreeCamera             | [BaseFreeCamera](#BaseFreeCamera) Object | [BaseFreeCamera](#BaseFreeCamera)      | 自由视角配置                                         |
 | unlockPIdolAndSCharaEvents | Bool                                     | `false`                                | 解锁 `角色` - `一览` 中的P卡和S卡事件                |
+| unlockPhotoStudio          | Bool                                     | `false`                                | 解锁 Photo Studio 中的内容                          |
 | startResolution            | [Resolution](#Resolution) Object         | [Resolution](#Resolution)              | 启动游戏初始分辨率                                   |
 
 

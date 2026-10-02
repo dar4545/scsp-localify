@@ -47,10 +47,12 @@ bool g_unlock_all_headwear = false;
 bool g_show_hidden_costumes = false;
 bool g_save_and_replace_costume_changes = false;
 bool g_overrie_mv_unit_idols = false;
+bool g_override_runway_motion = false;
 bool g_apply_costumes_automatically = false;
 bool g_override_isVocalSeparatedOn = false;
 bool g_enable_chara_param_edit = false;
 bool g_unlock_PIdol_and_SChara_events = false;
+bool g_unlock_photo_studio = false;
 int g_start_resolution_w = -1;
 int g_start_resolution_h = -1;
 bool g_start_resolution_fullScreen = false;
@@ -267,6 +269,9 @@ namespace
 			}
 			if (document.HasMember("unlockPIdolAndSCharaEvents")) {
 				g_unlock_PIdol_and_SChara_events = document["unlockPIdolAndSCharaEvents"].GetBool();
+			}
+			if (document.HasMember("unlockPhotoStudio")) {
+				g_unlock_photo_studio = document["unlockPhotoStudio"].GetBool();
 			}
 
 			if (document.HasMember("startResolution")) {
