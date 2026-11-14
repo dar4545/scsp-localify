@@ -4,6 +4,7 @@
 #include "scgui/scGUIAction.hpp"
 #include "scgui/scGUILoop.hpp"
 #include "scgui/cameraSlots.hpp"
+#include "tools/lighting.hpp"
 #include <algorithm>
 #include <rapidjson/document.h>
 #include <rapidjson/writer.h>
@@ -622,6 +623,10 @@ namespace SCGUILoop {
 			ImGui::SameLine();
 			HELP_TOOLTIP("(?)", "启用角色身体参数编辑器");
 
+			ImGui::Checkbox("Lighting tools", &lighting::enabled);
+			ImGui::SameLine();
+			HELP_TOOLTIP("(?)", "实时查看并覆盖场景光照（主光、角色自阴影、边缘光等）。\nInspect and override scene lighting live (main light, character self-shadow, rim light...).");
+
 			ImGui::Checkbox("Unlock Stories (Dangerous)", &g_unlock_PIdol_and_SChara_events);
 			ImGui::SameLine();
 			HELP_TOOLTIP("(?)", "阅读故事内容时会上传故事ID，理论上可追查非法数据。\nStory id will be uploaded when reading, and the invalid data can be tracked technically.");
@@ -1056,6 +1061,7 @@ namespace SCGUILoop {
 		if (g_enable_chara_param_edit) charaParamEditLoop();
 		if (g_save_and_replace_costume_changes) savedCostumeDataLoop();
 		if (g_overrie_mv_unit_idols) overrideMvUnitIdolLoop();
+		lighting::DrawGui();
 	}
 
 

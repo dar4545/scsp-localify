@@ -1,0 +1,884 @@
+#include <stdinclude.hpp>
+#include "lighting.hpp"
+#include "imgui/imgui.h"
+#include <algorithm>
+#include <atomic>
+#include <cfloat>
+#include <cmath>
+#include <mutex>
+
+// Every value is written where the game consumes it, after Timeline and all
+// LateUpdates have run:
+//  - Light components and plain component fields: in the game's own
+//    beginCameraRendering callback, which URP fires before it culls lights.
+//  - URP volume parameters: in the game's renderer feature, which runs after
+//    URP has rebuilt the volume stack for the camera.
+// Nothing is touched until the panel is enabled once, and every overridden
+// value is put back when its checkbox (or the panel) is switched off.
+namespace lighting {
+bool enabled = false;
+
+namespace {
+    // ---------------------------------------------------------------- plumbing
+    void (*freeName)(void*) = nullptr;
+    std::atomic<DWORD> mainThread{ 0 };
+    std::atomic<bool> ready{ false };
+    std::atomic<bool> renderHookLive{ false };
+    std::mutex mtx;  // guards what the GUI thread copies: lightRows, personal, ambient
+
+    bool OnMainThread() { return GetCurrentThreadId() == mainThread.load(); }
+
+    void* Class(const char* assemblyName, const char* ns, const char* name) {
+        auto assembly = il2cpp_domain_assembly_open(il2cpp_domain_get(), assemblyName);
+        auto image = assembly ? il2cpp_assembly_get_image(assembly) : nullptr;
+        return image ? il2cpp_class_from_name(image, ns, name) : nullptr;
+    }
+
+    MethodInfo* Method(void* klass, const char* name, int argc) {
+        return klass ? il2cpp_class_get_method_from_name(klass, name, argc) : nullptr;
+    }
+
+    FieldInfo* FieldOf(void* klass, const char* name) {
+        auto field = klass ? il2cpp_class_get_field_from_name(klass, name) : nullptr;
+        return field && !(field->type->attrs & 0x10) ? field : nullptr;  // instance fields only
+    }
+
+    Il2CppReflectionType* TypeObject(void* klass) {
+        return klass ? il2cpp_type_get_object(il2cpp_class_get_type(klass)) : nullptr;
+    }
+
+    std::string TypeName(const Il2CppType* type) {
+        auto name = type ? il2cpp_type_get_name(type) : nullptr;
+        std::string result = name ? name : "";
+        if (name && freeName) freeName(name);
+        return result;
+    }
+
+    // Managed exceptions are swallowed: a failed read must never interrupt rendering.
+    Il2CppObject* Call(MethodInfo* method, void* self, void** args = nullptr) {
+        if (!method) return nullptr;
+        Il2CppObject* exception = nullptr;
+        auto result = il2cpp_runtime_invoke(method, self, args, &exception);
+        return exception ? nullptr : static_cast<Il2CppObject*>(result);
+    }
+
+    template <class T> bool Get(MethodInfo* method, void* self, T& out) {
+        auto boxed = Call(method, self);
+        if (!boxed) return false;
+        out = *static_cast<T*>(il2cpp_object_unbox(boxed));
+        return true;
+    }
+
+    template <class T> void Set(MethodInfo* method, void* self, T value) {
+        void* args[1]{ &value };
+        Call(method, self, args);
+    }
+
+    MethodInfo *findObjects, *opImplicit, *getName;
+    MethodInfo *getType, *getColor, *setColor, *getIntensity, *setIntensity, *getEnabled;
+    MethodInfo *getTransform, *getRotation, *setRotation, *getEuler, *cameraGetMain;
+    MethodInfo *rsSun, *rsMode, *rsSky, *rsEquator, *rsGround, *rsIntensity;
+    MethodInfo *vmInstance, *vmStack, *stackComponent, *updateShaderProperties;
+    void* cameraClass = nullptr;
+    void* renderFeatureClass = nullptr;
+    FieldInfo* shadowSettingField = nullptr;
+    FieldInfo* constraintDirtyField = nullptr;
+    Il2CppReflectionType* shadowVolumeType = nullptr;
+
+    bool Alive(Il2CppObject* object) {
+        if (!object) return false;
+        void* args[1]{ object };
+        auto boxed = Call(opImplicit, nullptr, args);
+        return boxed && *static_cast<bool*>(il2cpp_object_unbox(boxed));
+    }
+
+    std::string NameOf(Il2CppObject* object) {
+        auto name = static_cast<Il2CppString*>(Call(getName, object));
+        return name ? name->ToUtf8String() : "?";
+    }
+
+    // Objects of one component type, re-queried about once a second.
+    struct Scan {
+        Il2CppReflectionType* type = nullptr;
+        void* handle = nullptr;
+        std::vector<Il2CppObject*> alive;
+
+        void Rescan() {
+            if (!type) return;
+            int inactive = 0, sort = 0;  // FindObjectsInactive.Exclude, FindObjectsSortMode.None
+            void* args[3]{ type, &inactive, &sort };
+            auto array = Call(findObjects, nullptr, args);
+            if (!array) return;
+            if (handle) il2cpp_gchandle_free(handle);
+            handle = il2cpp_gchandle_new(array, false);
+        }
+
+        void Refresh() {
+            alive.clear();
+            auto array = handle ? il2cpp_gchandle_get_target(handle) : nullptr;
+            if (!array) return;
+            const auto count = il2cpp_array_length(array);
+            for (uint32_t i = 0; i < count; ++i) {
+                auto object = *il2cpp_array_addr(array, Il2CppObject*, i);
+                if (Alive(object)) alive.push_back(object);
+            }
+        }
+    };
+
+    // ------------------------------------------------------- reflected fields
+    enum class Kind { Unknown, Float, Bool, Int, Color, Vec2, Vec3, Vec4 };
+
+    Kind KindOf(const std::string& type) {
+        if (type == "System.Single") return Kind::Float;
+        if (type == "System.Boolean") return Kind::Bool;
+        if (type == "System.Int32") return Kind::Int;
+        if (type == "UnityEngine.Color") return Kind::Color;
+        if (type == "UnityEngine.Vector2") return Kind::Vec2;
+        if (type == "UnityEngine.Vector3") return Kind::Vec3;
+        if (type == "UnityEngine.Vector4") return Kind::Vec4;
+        return Kind::Unknown;
+    }
+
+    int Count(Kind kind) {
+        switch (kind) {
+        case Kind::Float: case Kind::Bool: case Kind::Int: return 1;
+        case Kind::Vec2: return 2;
+        case Kind::Vec3: return 3;
+        case Kind::Color: case Kind::Vec4: return 4;
+        default: return 0;
+        }
+    }
+
+    struct Field {
+        const char* name = "";
+        FieldInfo* info = nullptr;
+        bool param = false;            // a URP VolumeParameter; the value lives in ->m_Value
+        FieldInfo* inner = nullptr;
+        FieldInfo* innerState = nullptr;
+        Kind kind = Kind::Unknown;
+        char type[64]{};
+        bool on = false;               // GUI thread
+        float value[4]{};              // GUI thread
+        float game[4]{};               // last value the game itself set
+        float written[4]{};            // main thread: what we last stored
+        bool wrote = false;
+    };
+
+    struct Target {
+        const char* label = "";
+        std::vector<Field> fields;     // fixed once `ready` is set
+        std::atomic<int> instances{ 0 };
+        void (*after)(Il2CppObject*) = nullptr;
+    };
+
+    Target characterLighting, lightConstraint, shadowVolume, shadowSettings;
+
+    void SetType(Field& field, const std::string& type) {
+        strncpy_s(field.type, type.c_str(), _TRUNCATE);
+        field.kind = KindOf(type);
+    }
+
+    void Bind(Target& target, const char* label, void* klass, std::initializer_list<const char*> names) {
+        target.label = label;
+        for (auto name : names) {
+            Field field;
+            field.name = name;
+            field.info = FieldOf(klass, name);
+            if (field.info) {
+                SetType(field, TypeName(field.info->type));
+                // Anything else stays read-only as "Unknown"; never dereference a guess.
+                field.param = field.kind == Kind::Unknown && field.info->type->type == IL2CPP_TYPE_CLASS &&
+                    strstr(field.type, "Parameter");
+            }
+            target.fields.push_back(field);
+        }
+    }
+
+    Il2CppObject* ParamOf(Field& field, Il2CppObject* object) {
+        auto param = *reinterpret_cast<Il2CppObject**>(reinterpret_cast<std::byte*>(object) + field.info->offset);
+        if (param && !field.inner) {
+            field.innerState = FieldOf(param->klass, "m_OverrideState");
+            if (auto inner = FieldOf(param->klass, "m_Value")) {
+                SetType(field, TypeName(inner->type));
+                field.inner = inner;
+            }
+        }
+        return param;
+    }
+
+    void* Slot(Field& field, Il2CppObject* object) {
+        if (!field.param) return reinterpret_cast<std::byte*>(object) + field.info->offset;
+        auto param = ParamOf(field, object);
+        return param && field.inner ? reinterpret_cast<std::byte*>(param) + field.inner->offset : nullptr;
+    }
+
+    void Load(Kind kind, const void* slot, float* out) {
+        if (kind == Kind::Bool) out[0] = *static_cast<const bool*>(slot);
+        else if (kind == Kind::Int) out[0] = static_cast<float>(*static_cast<const int*>(slot));
+        else memcpy(out, slot, sizeof(float) * Count(kind));
+    }
+
+    void Store(Kind kind, void* slot, const float* in) {
+        if (kind == Kind::Bool) *static_cast<bool*>(slot) = in[0] != 0;
+        else if (kind == Kind::Int) *static_cast<int*>(slot) = static_cast<int>(in[0]);
+        else memcpy(slot, in, sizeof(float) * Count(kind));
+    }
+
+    // The first instance is the reference for "what the game wants"; overrides go to all.
+    void ApplyFields(Target& target, Il2CppObject* const* objects, int count) {
+        target.instances = count;
+        if (!count) return;
+        bool touched = false;
+        for (auto& field : target.fields) {
+            if (!field.info) continue;
+            auto first = Slot(field, objects[0]);
+            if (!first || field.kind == Kind::Unknown) continue;
+            float current[4]{};
+            Load(field.kind, first, current);
+            if (!(field.wrote && !memcmp(current, field.written, sizeof current)))
+                memcpy(field.game, current, sizeof current);  // the game changed it since our write
+            const bool on = enabled && field.on;
+            if (!on && !field.wrote) continue;
+            float out[4];
+            memcpy(out, on ? field.value : field.game, sizeof out);
+            for (int i = 0; i < count; ++i) {
+                auto slot = Slot(field, objects[i]);
+                if (!slot) continue;
+                Store(field.kind, slot, out);
+                // Marking it overridden makes URP reset it by itself once we stop writing,
+                // which also covers a restore value that has gone stale.
+                if (field.param && field.innerState)
+                    *reinterpret_cast<bool*>(reinterpret_cast<std::byte*>(ParamOf(field, objects[i])) + field.innerState->offset) = true;
+            }
+            memset(field.written, 0, sizeof field.written);
+            Load(field.kind, first, field.written);
+            field.wrote = on;
+            touched = true;
+        }
+        if (touched && target.after)
+            for (int i = 0; i < count; ++i) target.after(objects[i]);
+    }
+
+    // ------------------------------------------------------------------ lights
+    template <class T> struct Prop {
+        T game{}, readback{};
+        bool wrote = false;
+    };
+
+    template <class T>
+    void Drive(Prop<T>& prop, MethodInfo* get, MethodInfo* set, void* self, bool on, const T& desired) {
+        if (!on && !prop.wrote) return;
+        T current{};
+        if (!Get(get, self, current)) return;
+        const bool ours = prop.wrote && !memcmp(&current, &prop.readback, sizeof(T));
+        if (!ours) prop.game = current;
+        if (on) {
+            if (!ours || memcmp(&current, &desired, sizeof(T))) {
+                Set(set, self, desired);
+                Get(get, self, prop.readback);
+            }
+            prop.wrote = true;
+        }
+        else {
+            Set(set, self, prop.game);
+            prop.wrote = false;
+        }
+    }
+
+    struct LightState {
+        Il2CppObject* light = nullptr;
+        Il2CppObject* transform = nullptr;
+        std::string name;
+        int type = -1;
+        Prop<Color_t> color;
+        Prop<float> intensity;
+        Prop<Quaternion_t> rotation;
+    };
+
+    struct LightRow {
+        std::string name;
+        int type = -1;
+        bool enabled = false, matched = false, main = false;
+        Color_t color{};
+        float intensity = 0;
+        Vector3_t euler{};
+    };
+
+    struct Ambient {
+        int mode = -1;
+        Color_t sky{}, equator{}, ground{};
+        float intensity = 0;
+        std::string sun = "(none)";
+    };
+
+    struct LightOverride {  // GUI thread writes, main thread reads
+        char filter[64]{};
+        bool colorOn = false;
+        float color[3]{ 1, 1, 1 };
+        bool intensityOn = false;
+        float intensity = 1;
+        bool directionOn = false;
+        float yaw = 0, pitch = 30;
+        bool relative = true;
+    } lightOverride;
+
+    constexpr int Directional = 1;  // UnityEngine.LightType.Directional, read from this build's metadata
+    Scan lightScan, characterLightingScan, constraintScan;
+    std::vector<LightState> lights;  // main thread
+    std::vector<LightRow> lightRows; // mtx
+    Ambient ambient;                 // mtx
+
+    Quaternion_t Mul(const Quaternion_t& a, const Quaternion_t& b) {
+        return {
+            a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y + a.y * b.w + a.z * b.x - a.x * b.z,
+            a.w * b.z + a.z * b.w + a.x * b.y - a.y * b.x,
+            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+        };
+    }
+
+    // Same as Unity's Quaternion.Euler(pitch, yaw, 0).
+    Quaternion_t FromYawPitch(float yawDegrees, float pitchDegrees) {
+        const float halfRadians = 3.14159265f / 360.0f;
+        const float sy = sinf(yawDegrees * halfRadians), cy = cosf(yawDegrees * halfRadians);
+        const float sx = sinf(pitchDegrees * halfRadians), cx = cosf(pitchDegrees * halfRadians);
+        return { cy * sx, sy * cx, -sy * sx, cy * cx };
+    }
+
+    bool CameraRotation(Il2CppObject* camera, Quaternion_t& out) {
+        if (!camera || camera->klass != cameraClass) camera = Call(cameraGetMain, nullptr);
+        if (!Alive(camera)) return false;
+        auto transform = Call(getTransform, camera);
+        return transform && Get(getRotation, transform, out);
+    }
+
+    void RescanLights() {
+        lightScan.Rescan();
+        lightScan.Refresh();
+        std::vector<LightState> next;
+        for (auto object : lightScan.alive) {
+            auto known = std::find_if(lights.begin(), lights.end(), [&](const LightState& state) { return state.light == object; });
+            if (known != lights.end()) { next.push_back(*known); continue; }
+            LightState state;
+            state.light = object;
+            state.transform = Call(getTransform, object);
+            state.name = NameOf(object);
+            Get(getType, object, state.type);
+            if (state.transform) next.push_back(std::move(state));
+        }
+        lights = std::move(next);
+    }
+
+    bool Matches(const LightState& state) {
+        return state.type == Directional && (!lightOverride.filter[0] || state.name.find(lightOverride.filter) != std::string::npos);
+    }
+
+    void ApplyLights(Il2CppObject* camera) {
+        auto rotation = FromYawPitch(lightOverride.yaw, lightOverride.pitch);
+        bool rotationKnown = true;
+        if (lightOverride.directionOn && lightOverride.relative) {
+            Quaternion_t cameraRotation{};
+            rotationKnown = CameraRotation(camera, cameraRotation);
+            if (rotationKnown) rotation = Mul(cameraRotation, rotation);
+        }
+        for (auto& state : lights) {
+            if (!Alive(state.light)) continue;
+            const bool match = enabled && Matches(state);
+            const Color_t color{ lightOverride.color[0], lightOverride.color[1], lightOverride.color[2], state.color.game.a };
+            Drive(state.color, getColor, setColor, state.light, match && lightOverride.colorOn, color);
+            Drive(state.intensity, getIntensity, setIntensity, state.light, match && lightOverride.intensityOn, lightOverride.intensity);
+            // Without a camera to be relative to, leave the previous frame's rotation alone.
+            const bool direct = match && lightOverride.directionOn;
+            if (!direct || rotationKnown) Drive(state.rotation, getRotation, setRotation, state.transform, direct, rotation);
+        }
+    }
+
+    void ReadOut() {
+        std::vector<LightRow> rows;
+        auto sun = Call(rsSun, nullptr);
+        int main = -1;
+        float brightest = 0;
+        for (auto& state : lights) {
+            if (!Alive(state.light)) continue;
+            LightRow row;
+            row.name = state.name;
+            row.type = state.type;
+            row.matched = Matches(state);
+            Get(getEnabled, state.light, row.enabled);
+            // While overridden, show what the game asked for, not our own value.
+            if (state.color.wrote) row.color = state.color.game; else Get(getColor, state.light, row.color);
+            if (state.intensity.wrote) row.intensity = state.intensity.game; else Get(getIntensity, state.light, row.intensity);
+            Get(getEuler, state.transform, row.euler);
+            // URP: RenderSettings.sun if it is a directional light, else the most intense one.
+            if (row.type == Directional && row.enabled) {
+                if (state.light == sun) { main = static_cast<int>(rows.size()); brightest = FLT_MAX; }
+                else if (row.intensity > brightest) { main = static_cast<int>(rows.size()); brightest = row.intensity; }
+            }
+            rows.push_back(std::move(row));
+        }
+        if (main >= 0) rows[main].main = true;
+
+        Ambient next;
+        Get(rsMode, nullptr, next.mode);
+        Get(rsSky, nullptr, next.sky);
+        Get(rsEquator, nullptr, next.equator);
+        Get(rsGround, nullptr, next.ground);
+        Get(rsIntensity, nullptr, next.intensity);
+        if (Alive(sun)) next.sun = NameOf(sun);
+
+        std::lock_guard lock(mtx);
+        lightRows = std::move(rows);
+        ambient = std::move(next);
+    }
+
+    bool sceneDirty = false;
+
+    void ApplyScene(Il2CppObject* camera) {
+        if (enabled) sceneDirty = true;
+        else if (!sceneDirty) return;  // nothing of ours left in the scene
+
+        static ULONGLONG lastScan = 0, lastReadOut = 0;
+        const auto now = GetTickCount64();
+        if (enabled && now - lastScan >= 1000) {
+            lastScan = now;
+            RescanLights();
+            characterLightingScan.Rescan();
+            constraintScan.Rescan();
+        }
+        ApplyLights(camera);
+        characterLightingScan.Refresh();
+        ApplyFields(characterLighting, characterLightingScan.alive.data(), static_cast<int>(characterLightingScan.alive.size()));
+        constraintScan.Refresh();
+        ApplyFields(lightConstraint, constraintScan.alive.data(), static_cast<int>(constraintScan.alive.size()));
+        if (enabled && now - lastReadOut >= 250) {
+            lastReadOut = now;
+            ReadOut();
+        }
+        if (!enabled) sceneDirty = false;  // this pass restored everything
+    }
+
+    // ------------------------------------------------------------------- hooks
+    std::atomic<uint64_t> renderCalls{ 0 };
+    bool cameraArgument = false;
+    void (*beginCameraOriginal)(void*, void*, void*, void*) = nullptr;
+
+    // static RenderManager._onBeginCameraRendering(ScriptableRenderContext, Camera).
+    // All four argument registers are forwarded untouched, so the exact layout is irrelevant.
+    void BeginCamera(void* context, void* camera, void* a, void* b) {
+        beginCameraOriginal(context, camera, a, b);
+        if (!ready || !OnMainThread()) return;
+        ++renderCalls;
+        try { ApplyScene(cameraArgument ? static_cast<Il2CppObject*>(camera) : nullptr); }
+        catch (...) {}
+    }
+
+    bool featureDirty = false;
+    void (*addRenderPassesOriginal)(void*, void*, void*, void*) = nullptr;
+
+    void ApplyFeature(Il2CppObject* feature) {
+        if (enabled) featureDirty = true;
+        else if (!featureDirty) return;
+
+        if (shadowSettingField && feature && feature->klass == renderFeatureClass) {
+            auto settings = *reinterpret_cast<Il2CppObject**>(reinterpret_cast<std::byte*>(feature) + shadowSettingField->offset);
+            ApplyFields(shadowSettings, &settings, settings ? 1 : 0);
+        }
+        auto manager = Call(vmInstance, nullptr);
+        auto stack = manager ? Call(vmStack, manager) : nullptr;
+        void* args[1]{ shadowVolumeType };
+        auto component = stack && shadowVolumeType ? Call(stackComponent, stack, args) : nullptr;
+        ApplyFields(shadowVolume, &component, component ? 1 : 0);
+        if (!enabled) featureDirty = false;
+    }
+
+    // PrismRenderFeature.AddRenderPasses(renderer, ref renderingData)
+    void AddRenderPasses(void* self, void* a, void* b, void* c) {
+        if (ready && OnMainThread()) {
+            try { ApplyFeature(static_cast<Il2CppObject*>(self)); }
+            catch (...) {}
+        }
+        addRenderPassesOriginal(self, a, b, c);
+    }
+
+    struct PersonalOverride {  // GUI thread writes, main thread reads
+        bool on = false;
+        float color[4]{ 1, 1, 1, 1 };
+    } personalOverride;
+
+    std::map<int, Color_t> personal;  // mtx; the game's own colour per character slot
+    MethodInfo* personalMethod = nullptr;
+    void (*personalOriginal)(int, Color_t, void*) = nullptr;
+
+    Color_t PersonalColor() {
+        return { personalOverride.color[0], personalOverride.color[1], personalOverride.color[2], personalOverride.color[3] };
+    }
+
+    // static CharacterShaderManager.SetPersonalLight(int index, Color color)
+    void SetPersonalLight(int index, Color_t color, void* method) {
+        if (ready && OnMainThread()) {
+            {
+                std::lock_guard lock(mtx);
+                personal[index] = color;
+            }
+            if (enabled && personalOverride.on) color = PersonalColor();
+        }
+        personalOriginal(index, color, method);
+    }
+
+    // The game may only set a slot when its value changes, so push toggles ourselves.
+    void PushPersonal() {
+        if (!personalOriginal) return;
+        static bool lastOn = false;
+        static Color_t lastColor{};
+        const bool on = enabled && personalOverride.on;
+        const auto color = PersonalColor();
+        if (on == lastOn && (!on || !memcmp(&color, &lastColor, sizeof color))) return;
+        lastOn = on;
+        lastColor = color;
+        std::vector<std::pair<int, Color_t>> slots;
+        {
+            std::lock_guard lock(mtx);
+            slots.assign(personal.begin(), personal.end());
+        }
+        for (auto& [index, game] : slots) personalOriginal(index, on ? color : game, personalMethod);
+    }
+
+    template <class T> bool Hook(const char* label, MethodInfo* method, T detour, T& original) {
+        auto target = method ? reinterpret_cast<void*>(method->methodPointer) : nullptr;
+        auto status = target ? MH_CreateHook(target, reinterpret_cast<void*>(detour), reinterpret_cast<void**>(&original))
+            : MH_ERROR_FUNCTION_NOT_FOUND;
+        if (status == MH_OK) {
+            status = MH_EnableHook(target);
+            if (status != MH_OK) MH_RemoveHook(target);
+        }
+        if (status != MH_OK) {
+            original = nullptr;
+            printf("[Lighting] %s hook unavailable: %s\n", label, MH_StatusToString(status));
+        }
+        return status == MH_OK;
+    }
+
+    bool IsParam(MethodInfo* method, uint32_t index, const char* typeName) {
+        return !strcmp(il2cpp_symbols::il2cpp_method_get_param_type_name(method, index), typeName);
+    }
+
+    void Resolve() {
+        freeName = reinterpret_cast<void (*)(void*)>(GetProcAddress(GetModuleHandleW(L"GameAssembly.dll"), "il2cpp_free"));
+        const auto core = "UnityEngine.CoreModule.dll";
+        const auto prism = "Prism.Rendering.Runtime.dll";
+        const auto srp = "Unity.RenderPipelines.Core.Runtime.dll";
+
+        auto objectClass = Class(core, "UnityEngine", "Object");
+        findObjects = Method(objectClass, "FindObjectsByType", 3);  // (Type, FindObjectsInactive, FindObjectsSortMode)
+        opImplicit = Method(objectClass, "op_Implicit", 1);
+        getName = Method(objectClass, "get_name", 0);
+
+        auto lightClass = Class(core, "UnityEngine", "Light");
+        getType = Method(lightClass, "get_type", 0);
+        getColor = Method(lightClass, "get_color", 0);
+        setColor = Method(lightClass, "set_color", 1);
+        getIntensity = Method(lightClass, "get_intensity", 0);
+        setIntensity = Method(lightClass, "set_intensity", 1);
+        getEnabled = Method(Class(core, "UnityEngine", "Behaviour"), "get_enabled", 0);
+        getTransform = Method(Class(core, "UnityEngine", "Component"), "get_transform", 0);
+        auto transformClass = Class(core, "UnityEngine", "Transform");
+        getRotation = Method(transformClass, "get_rotation", 0);
+        setRotation = Method(transformClass, "set_rotation", 1);
+        getEuler = Method(transformClass, "get_eulerAngles", 0);
+        cameraClass = Class(core, "UnityEngine", "Camera");
+        cameraGetMain = Method(cameraClass, "get_main", 0);
+
+        auto renderSettings = Class(core, "UnityEngine", "RenderSettings");
+        rsSun = Method(renderSettings, "get_sun", 0);
+        rsMode = Method(renderSettings, "get_ambientMode", 0);
+        rsSky = Method(renderSettings, "get_ambientSkyColor", 0);
+        rsEquator = Method(renderSettings, "get_ambientEquatorColor", 0);
+        rsGround = Method(renderSettings, "get_ambientGroundColor", 0);
+        rsIntensity = Method(renderSettings, "get_ambientIntensity", 0);
+
+        auto volumeManager = Class(srp, "UnityEngine.Rendering", "VolumeManager");
+        vmInstance = Method(volumeManager, "get_instance", 0);
+        vmStack = Method(volumeManager, "get_stack", 0);
+        stackComponent = Method(Class(srp, "UnityEngine.Rendering", "VolumeStack"), "GetComponent", 1);
+
+        if (opImplicit && findObjects) lightScan.type = TypeObject(lightClass);
+
+        auto characterLightingClass = Class(prism, "PRISM.Rendering", "CharacterLighting");
+        updateShaderProperties = Method(characterLightingClass, "_updateShaderProperties", 0);
+        Bind(characterLighting, "Character lighting (toon shade + rim)", characterLightingClass, {
+            "_DiffuseBorder", "_DiffuseBlur", "_Monochrome",
+            "_RimColor", "_RimLightDirection", "_RimIntensity", "_RimPower", "_RimWidth", "_RimSpread",
+            "_RimBorder", "_RimBlur", "_RimFeather", "_RimDiffuseRate", "_RimAntiAlias",
+            "_EnableDepthOffsetRimLight", "_EnableToonRimLight" });
+        characterLighting.after = [](Il2CppObject* object) { Call(updateShaderProperties, object); };
+        if (opImplicit && findObjects) characterLightingScan.type = TypeObject(characterLightingClass);
+
+        auto constraintClass = Class("PRISM.Legacy.dll", "PRISM", "LightDirectionConstraint");
+        Bind(lightConstraint, "Light direction constraint", constraintClass, { "offsetEuler" });
+        constraintDirtyField = FieldOf(constraintClass, "isDirty");
+        if (constraintDirtyField && TypeName(constraintDirtyField->type) != "System.Boolean") constraintDirtyField = nullptr;
+        lightConstraint.after = [](Il2CppObject* object) {
+            if (constraintDirtyField) *reinterpret_cast<bool*>(reinterpret_cast<std::byte*>(object) + constraintDirtyField->offset) = true;
+        };
+        if (opImplicit && findObjects) constraintScan.type = TypeObject(constraintClass);
+
+        auto shadowVolumeClass = Class(prism, "PRISM.Rendering", "PrismShadowControlVolume");
+        shadowVolumeType = TypeObject(shadowVolumeClass);
+        Bind(shadowVolume, "Character self-shadow (scene volume)", shadowVolumeClass, {
+            "enableCharSelfShadow", "useMainLightAsCastShadowDirection", "verticalShadowAngle", "horizontalShadowAngle",
+            "shadowRange", "shadowMapSize", "depthBias", "normalBias", "additionalShadowDistance" });
+
+        renderFeatureClass = Class(prism, "PRISM.Rendering", "PrismRenderFeature");
+        shadowSettingField = FieldOf(renderFeatureClass, "SelfShadowSetting");
+        if (shadowSettingField && shadowSettingField->type->type != IL2CPP_TYPE_CLASS) shadowSettingField = nullptr;
+        Bind(shadowSettings, "Character self-shadow (renderer defaults)",
+            shadowSettingField ? il2cpp_class_from_il2cpp_type(shadowSettingField->type) : nullptr, {
+            "enableCharSelfShadow", "useMainLightAsCastShadowDirection", "verticalShadowAngle", "horizontalShadowAngle",
+            "shadowRange", "shadowMapSize", "depthBias", "normalBias", "receiverDepthBias", "receiverNormalBias",
+            "useNdotLFix", "useSoftShadow", "softShadowQuality", "useSoftShadowResharpen", "resharpenStregth" });
+    }
+
+    // --------------------------------------------------------------------- GUI
+    const char* LightTypeName(int type) {
+        static const char* names[]{ "Spot", "Directional", "Point", "Area", "Disc", "Pyramid", "Box", "Tube" };
+        return type >= 0 && type < IM_ARRAYSIZE(names) ? names[type] : "?";
+    }
+
+    const char* AmbientModeName(int mode) {
+        switch (mode) {
+        case 0: return "Skybox";
+        case 1: return "Trilight";
+        case 3: return "Flat";
+        case 4: return "Custom";
+        default: return "?";
+        }
+    }
+
+    std::string Format(Kind kind, const float* v) {
+        char text[96];
+        switch (kind) {
+        case Kind::Bool: return v[0] != 0 ? "true" : "false";
+        case Kind::Int: snprintf(text, sizeof text, "%d", static_cast<int>(v[0])); break;
+        case Kind::Float: snprintf(text, sizeof text, "%.4g", v[0]); break;
+        case Kind::Vec2: snprintf(text, sizeof text, "(%.4g, %.4g)", v[0], v[1]); break;
+        case Kind::Vec3: snprintf(text, sizeof text, "(%.4g, %.4g, %.4g)", v[0], v[1], v[2]); break;
+        default: snprintf(text, sizeof text, "(%.4g, %.4g, %.4g, %.4g)", v[0], v[1], v[2], v[3]); break;
+        }
+        return text;
+    }
+
+    void DrawField(Field& field) {
+        ImGui::PushID(&field);
+        if (field.kind == Kind::Unknown) {
+            ImGui::TextDisabled("%s: %s", field.name, !field.info ? "not found in this game version"
+                : field.param && !field.type[0] ? "no instance yet" : field.type);
+            ImGui::PopID();
+            return;
+        }
+        if (ImGui::Checkbox("##on", &field.on) && field.on) memcpy(field.value, field.game, sizeof field.value);
+        ImGui::SameLine();
+        float shown[4];
+        memcpy(shown, field.game, sizeof shown);
+        auto v = field.on ? field.value : shown;
+        ImGui::BeginDisabled(!field.on);
+        switch (field.kind) {
+        case Kind::Float: ImGui::DragFloat(field.name, v, 0.01f, 0, 0, "%.3f"); break;
+        case Kind::Bool: { bool b = v[0] != 0; if (ImGui::Checkbox(field.name, &b)) v[0] = b; break; }
+        case Kind::Int: { int i = static_cast<int>(v[0]); if (ImGui::InputInt(field.name, &i)) v[0] = static_cast<float>(i); break; }
+        case Kind::Color: ImGui::ColorEdit4(field.name, v, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR); break;
+        case Kind::Vec2: ImGui::DragFloat2(field.name, v, 0.01f); break;
+        case Kind::Vec3: ImGui::DragFloat3(field.name, v, 0.01f); break;
+        default: ImGui::DragFloat4(field.name, v, 0.01f); break;
+        }
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
+    void DrawTarget(Target& target) {
+        ImGui::PushID(&target);
+        char header[96];
+        snprintf(header, sizeof header, "%s  [%d]###header", target.label, target.instances.load());
+        if (ImGui::CollapsingHeader(header)) {
+            if (!target.instances) ImGui::TextDisabled("Not present in this scene.");
+            for (auto& field : target.fields) DrawField(field);
+        }
+        ImGui::PopID();
+    }
+
+    void AppendTarget(std::string& out, Target& target) {
+        out += std::string(target.label) + " [" + std::to_string(target.instances.load()) + "]\n";
+        if (!target.instances) return;
+        for (auto& field : target.fields) {
+            if (field.kind == Kind::Unknown) continue;
+            out += std::string("  ") + field.name + " = " + Format(field.kind, field.game) + (field.on ? "  (overridden)" : "") + "\n";
+        }
+    }
+
+    std::string Snapshot(const std::vector<LightRow>& rows, const Ambient& amb, const std::map<int, Color_t>& slots) {
+        std::string out = "[scsp lighting snapshot] values are the game's own; (overridden) marks an active override\n";
+        char line[320];
+        out += "Lights [" + std::to_string(rows.size()) + "]\n";
+        for (auto& row : rows) {
+            snprintf(line, sizeof line, "  %s | %s%s%s | color (%.3f, %.3f, %.3f) | intensity %.3f | euler (%.1f, %.1f, %.1f)\n",
+                row.name.c_str(), LightTypeName(row.type), row.enabled ? "" : " (disabled)", row.main ? " MAIN" : "",
+                row.color.r, row.color.g, row.color.b, row.intensity, row.euler.x, row.euler.y, row.euler.z);
+            out += line;
+        }
+        AppendTarget(out, characterLighting);
+        AppendTarget(out, lightConstraint);
+        AppendTarget(out, shadowVolume);
+        AppendTarget(out, shadowSettings);
+        out += "Personal light [" + std::to_string(slots.size()) + "]\n";
+        for (auto& [index, color] : slots) {
+            snprintf(line, sizeof line, "  slot %d = (%.3f, %.3f, %.3f, %.3f)\n", index, color.r, color.g, color.b, color.a);
+            out += line;
+        }
+        snprintf(line, sizeof line, "Ambient: mode %s | sky (%.3f, %.3f, %.3f) | equator (%.3f, %.3f, %.3f) | ground (%.3f, %.3f, %.3f) | intensity %.3f | sun %s\n",
+            AmbientModeName(amb.mode), amb.sky.r, amb.sky.g, amb.sky.b, amb.equator.r, amb.equator.g, amb.equator.b,
+            amb.ground.r, amb.ground.g, amb.ground.b, amb.intensity, amb.sun.c_str());
+        out += line;
+        return out;
+    }
+}
+
+void Install() {
+    const auto prism = "Prism.Rendering.Runtime.dll";
+    auto beginCamera = Method(Class(prism, "PRISM.Rendering", "RenderManager"), "_onBeginCameraRendering", 2);
+    if (Hook("render callback", beginCamera, BeginCamera, beginCameraOriginal))
+        cameraArgument = (beginCamera->flags & 0x10) && IsParam(beginCamera, 1, "Camera");
+
+    Hook("renderer feature", Method(Class(prism, "PRISM.Rendering", "PrismRenderFeature"), "AddRenderPasses", 2),
+        AddRenderPasses, addRenderPassesOriginal);
+
+    personalMethod = Method(Class(prism, "PRISM.Rendering", "CharacterShaderManager"), "SetPersonalLight", 2);
+    const bool personalKnown = personalMethod && (personalMethod->flags & 0x10) && IsParam(personalMethod, 0, "Int32") &&
+        (IsParam(personalMethod, 1, "Color") || IsParam(personalMethod, 1, "Vector4"));
+    Hook("personal light", personalKnown ? personalMethod : nullptr, SetPersonalLight, personalOriginal);
+}
+
+void Update() {
+    mainThread.store(GetCurrentThreadId());
+    if (!ready) {
+        if (!enabled) return;
+        Resolve();
+        ready = true;
+    }
+    static uint64_t lastRenderCalls = 0;
+    const auto calls = renderCalls.load();
+    const bool live = calls != lastRenderCalls;
+    lastRenderCalls = calls;
+    renderHookLive = live;
+    try {
+        // Fallback when the render callback is missing or silent: Timeline may still overwrite us.
+        if (!live) ApplyScene(nullptr);
+        PushPersonal();
+    }
+    catch (...) {}
+}
+
+void DrawGui() {
+    if (!enabled) return;
+    if (!ImGui::Begin("Lighting")) { ImGui::End(); return; }
+    if (!ready) {
+        ImGui::Text("Waiting for the game...");
+        ImGui::End();
+        return;
+    }
+
+    std::vector<LightRow> rows;
+    Ambient amb;
+    std::map<int, Color_t> slots;
+    {
+        std::lock_guard lock(mtx);
+        rows = lightRows;
+        amb = ambient;
+        slots = personal;
+    }
+
+    if (ImGui::Button("Copy snapshot to clipboard")) {
+        auto text = Snapshot(rows, amb, slots);
+        WriteClipboard(text);
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+        "Copies every value below as text. Take one in a scene that looks right and one\n"
+        "in a scene that looks wrong, with overrides off, and compare them.");
+    if (!renderHookLive)
+        ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "Render callback inactive: light overrides may be overwritten by the game.");
+    if (!addRenderPassesOriginal) ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "Self-shadow overrides unavailable in this game version.");
+
+    if (ImGui::CollapsingHeader("Lights", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::BeginTable("lights", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Name");
+            ImGui::TableSetupColumn("Type");
+            ImGui::TableSetupColumn("Color");
+            ImGui::TableSetupColumn("Intensity");
+            ImGui::TableSetupColumn("Rotation");
+            ImGui::TableHeadersRow();
+            for (size_t i = 0; i < rows.size(); ++i) {
+                auto& row = rows[i];
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::Text("%s%s%s", row.matched ? "* " : "", row.name.c_str(), row.enabled ? "" : " (off)");
+                ImGui::TableNextColumn();
+                ImGui::Text("%s%s", LightTypeName(row.type), row.main ? " (main)" : "");
+                ImGui::TableNextColumn();
+                ImGui::ColorButton("##color", ImVec4(row.color.r, row.color.g, row.color.b, 1), ImGuiColorEditFlags_NoTooltip, ImVec2(14, 14));
+                ImGui::SameLine();
+                ImGui::Text("%.2f %.2f %.2f", row.color.r, row.color.g, row.color.b);
+                ImGui::TableNextColumn();
+                ImGui::Text("%.3f", row.intensity);
+                ImGui::TableNextColumn();
+                ImGui::Text("%.0f, %.0f, %.0f", row.euler.x, row.euler.y, row.euler.z);
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TextDisabled("* = overrides below apply to it. (main) = the light URP uses as main light.");
+        ImGui::InputText("Only lights named like", lightOverride.filter, IM_ARRAYSIZE(lightOverride.filter));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Empty = every directional light.");
+        ImGui::Checkbox("##colorOn", &lightOverride.colorOn);
+        ImGui::SameLine();
+        ImGui::ColorEdit3("Color", lightOverride.color, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+        ImGui::Checkbox("##intensityOn", &lightOverride.intensityOn);
+        ImGui::SameLine();
+        ImGui::DragFloat("Intensity", &lightOverride.intensity, 0.01f, 0.0f, 8.0f);
+        ImGui::Checkbox("##directionOn", &lightOverride.directionOn);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::CalcItemWidth() * 0.5f);
+        ImGui::SliderFloat("Yaw", &lightOverride.yaw, -180.0f, 180.0f, "%.0f");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::CalcItemWidth() * 0.5f);
+        ImGui::SliderFloat("Pitch", &lightOverride.pitch, -90.0f, 90.0f, "%.0f");
+        ImGui::Checkbox("Direction follows the camera", &lightOverride.relative);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+            "On: yaw 0 / pitch 0 lights the characters from the camera, so they are never backlit.\n"
+            "Off: yaw and pitch are world angles, as in the Rotation column.");
+    }
+
+    DrawTarget(characterLighting);
+    DrawTarget(shadowVolume);
+    DrawTarget(shadowSettings);
+    DrawTarget(lightConstraint);
+
+    char header[64];
+    snprintf(header, sizeof header, "Personal light  [%d]###personal", static_cast<int>(slots.size()));
+    if (ImGui::CollapsingHeader(header)) {
+        if (!personalOriginal) ImGui::TextDisabled("Unavailable in this game version.");
+        for (auto& [index, color] : slots)
+            ImGui::Text("slot %d: %.2f %.2f %.2f %.2f", index, color.r, color.g, color.b, color.a);
+        ImGui::Checkbox("##personalOn", &personalOverride.on);
+        ImGui::SameLine();
+        ImGui::ColorEdit4("All characters", personalOverride.color, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+    }
+
+    if (ImGui::CollapsingHeader("Ambient (read-only)")) {
+        ImGui::Text("Mode %s, intensity %.3f, sun: %s", AmbientModeName(amb.mode), amb.intensity, amb.sun.c_str());
+        ImGui::Text("Sky %.2f %.2f %.2f | Equator %.2f %.2f %.2f | Ground %.2f %.2f %.2f",
+            amb.sky.r, amb.sky.g, amb.sky.b, amb.equator.r, amb.equator.g, amb.equator.b, amb.ground.r, amb.ground.g, amb.ground.b);
+    }
+    ImGui::End();
+}
+}

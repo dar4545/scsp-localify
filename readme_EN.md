@@ -31,6 +31,7 @@ iM@S SCSP localify plugin.
   - Allow Same Idol Appearance
   - Edit on-stage idols manually, allowing to select unlocked idols
 - Real-time Modification of Character Body Parameters, Adjust Height, Head, Chest, Arm, and Palm Size **(Modify in GUI)**
+- Live lighting inspection and override **(Modify in GUI)**
 - Runtime texture extracting and replacing
 - Copying body pose data
 
@@ -179,6 +180,24 @@ Detailed descriptions of properties can be checked at the official document: htt
 | magicacloth_springNoise             | `0.1f`                       |
 
 † Properties `Inertia` and `Radius` come from `MagicaClothController`
+
+
+# Lighting tools
+
+Check `Lighting tools` in the plugin GUI to open the `Lighting` window. Nothing in the game is touched until it is checked once, and unchecking an override (or `Lighting tools` itself) puts the game's own value back. Settings are not saved between sessions.
+
+| Section | What it shows and overrides |
+| ------- | --------------------------- |
+| Lights | Every active light with its type, color, intensity and rotation. Overrides apply to directional lights (optionally only those whose name contains the filter text): color, intensity, direction. With `Direction follows the camera`, yaw 0 / pitch 0 lights characters from the camera so they are never backlit. |
+| Character lighting | The game's global toon-shade and rim-light parameters (`_DiffuseBorder`, `_DiffuseBlur`, `_Rim*`). |
+| Character self-shadow | The self-shadow map settings, both the per-scene volume and the renderer defaults (enable, light-direction source, angles, range, biases). |
+| Light direction constraint | The offset of the component that some scenes use to re-aim lights. `[0]` means the scene has none. |
+| Personal light | The per-character tint the game sets, and one override color for all characters. |
+| Ambient | Read-only. |
+
+`Copy snapshot to clipboard` copies all of the game's current values as text. To find out why a scene looks wrong, take one snapshot there and one in a scene that looks right (overrides off) and compare them.
+
+Values are written right before each camera renders, so the game's Timeline cannot overwrite them. If the window shows `Render callback inactive`, the game version changed the hooked method and light overrides may flicker.
 
 
 # How to Localize

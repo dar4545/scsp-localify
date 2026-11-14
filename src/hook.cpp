@@ -19,6 +19,7 @@
 
 #include "tools/unsafe.hpp"
 #include "tools/mvDepth.hpp"
+#include "tools/lighting.hpp"
 
 //using namespace std;
 
@@ -2385,6 +2386,7 @@ namespace
 			printf("MainThreadDispatcher Error: %s\n", ex.what());
 		}
 		OverrideAllTransforms();
+		lighting::Update();
 		return HOOK_CAST_CALL(void, MainThreadDispatcher_LateUpdate)(_this, method);
 	}
 
@@ -4018,6 +4020,7 @@ namespace
 		ADD_HOOK_ADDR(PRISM.Adapters.dll, PRISM.Adapters.CostumeChange, CostumeChangeViewModel, RefreshViewModels, 0);
 
 		mv_depth::Install();
+		lighting::Install();
 		tools::AddNetworkingHooks();
 
 		LoadReplacementTextures();

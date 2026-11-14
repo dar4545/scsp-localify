@@ -31,6 +31,7 @@
   - 允许相同偶像登场
   - 手动编辑登场偶像，可以选择未解锁偶像
 - 角色身体参数实时修改，可修改 身高、头部、胸部、手臂、手掌 大小 **(在 GUI 中修改)**
+- 实时查看并覆盖场景光照 **(在 GUI 中修改)**
 - 运行时模型贴图提取和替换
 - 身体姿势数据复制
 
@@ -178,6 +179,24 @@ JSON值说明：对于按键设置接受以下两种类型的值：
 | magicacloth_springNoise             | `0.1f`                       |
 
 † 此处`Inertia`和`Radius`属性来自`MagicaClothController`
+
+
+# 光照工具 (Lighting tools)
+
+在插件 GUI 中勾选 `Lighting tools` 打开 `Lighting` 窗口。首次勾选前不会改动游戏内任何数据；取消某项覆盖（或取消 `Lighting tools`）后会恢复游戏原值。设置不会跨会话保存。
+
+| 分组 | 显示与可覆盖的内容 |
+| ---- | ------------------ |
+| Lights | 所有激活光源的类型、颜色、强度、旋转。覆盖作用于平行光（可用名称过滤）：颜色、强度、方向。勾选 `Direction follows the camera` 时，yaw 0 / pitch 0 表示从相机方向打光，角色不会逆光。 |
+| Character lighting | 游戏全局的卡通明暗与边缘光参数（`_DiffuseBorder`、`_DiffuseBlur`、`_Rim*`）。 |
+| Character self-shadow | 角色自阴影设置，包含场景 Volume 与渲染器默认值（开关、阴影方向来源、角度、范围、bias）。 |
+| Light direction constraint | 部分场景用于重定向光源的组件偏移。`[0]` 表示当前场景没有该组件。 |
+| Personal light | 游戏为每个角色设置的个人光颜色，以及一个作用于所有角色的覆盖颜色。 |
+| Ambient | 只读。 |
+
+`Copy snapshot to clipboard` 会把游戏当前的全部光照数值以文本复制到剪贴板。排查某个场景显示异常时，可在该场景与一个显示正常的场景各取一份快照（关闭覆盖）后对比。
+
+数值在每个相机渲染前写入，因此不会被游戏的 Timeline 覆盖。若窗口提示 `Render callback inactive`，说明游戏版本改动了被 hook 的方法，光源覆盖可能闪烁。
 
 
 # 如何汉化
