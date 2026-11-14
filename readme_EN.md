@@ -118,7 +118,7 @@ A motion slot's `Capture` becomes `Stop Capture` while armed or recording. Its `
     - Or **hold down** the right mouse button
 - Adjust Field of View (FOV)
   - Keyboard: `Q`, `E`
-  - Or mouse scroll wheel
+  - Or mouse scroll wheel (only while the game window is focused and the cursor is over it)
 
 
  ## Customizing free camera key bindings

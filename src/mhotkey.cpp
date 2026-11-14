@@ -95,7 +95,12 @@ namespace MHotkey{
                     default: break;
                     }
 
-                    if (rawInput.data.mouse.usButtonFlags == RI_MOUSE_WHEEL) {
+                    // Raw input reaches this window wherever the cursor is, and also while the
+                    // plugin GUI has focus: only take the wheel when the game is focused and
+                    // is the window under the cursor.
+                    POINT cursor;
+                    if (rawInput.data.mouse.usButtonFlags == RI_MOUSE_WHEEL && GetForegroundWindow() == hWnd
+                        && GetCursorPos(&cursor) && WindowFromPoint(cursor) == hWnd) {
                         if (rawInput.data.mouse.usButtonData == 120) {
                             SCCamera::mouseMove(0, 1, 4);
                         }
