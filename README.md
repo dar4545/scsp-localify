@@ -188,6 +188,7 @@ JSON值说明：对于按键设置接受以下两种类型的值：
 | 分组 | 显示与可覆盖的内容 |
 | ---- | ------------------ |
 | Lights | 所有激活光源的类型、颜色、强度、旋转。覆盖作用于平行光（可用名称过滤）：颜色、强度、方向。勾选 `Direction follows the camera` 时，yaw 0 / pitch 0 表示从相机方向打光，角色不会逆光。 |
+| Character shading | `Face follows light direction` / `Hair follows light direction`。脸部与身体使用同一个着色器，但脸部（以及大多数头发）材质默认关闭了光照方向项（`_ShadeOn = 0`），因此逆光时不会进入暗部色。勾选后与身体一样随光照方向明暗变化。`[n]` 为当前场景角色上找到的此类材质数量。 |
 | Character lighting | 游戏全局的卡通明暗与边缘光参数（`_DiffuseBorder`、`_DiffuseBlur`、`_Rim*`）。 |
 | Character self-shadow | 角色自阴影设置，包含场景 Volume 与渲染器默认值（开关、阴影方向来源、角度、范围、bias）。 |
 | Light direction constraint | 部分场景用于重定向光源的组件偏移。`[0]` 表示当前场景没有该组件。 |

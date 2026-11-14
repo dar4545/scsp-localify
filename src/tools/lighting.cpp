@@ -79,6 +79,7 @@ namespace {
     MethodInfo *getTransform, *getRotation, *setRotation, *getEuler, *cameraGetMain;
     MethodInfo *rsSun, *rsMode, *rsSky, *rsEquator, *rsGround, *rsIntensity;
     MethodInfo *vmInstance, *vmStack, *stackComponent, *updateShaderProperties;
+    MethodInfo *getGameObject, *getComponents, *getSharedMaterials, *getShader, *getFloat, *setFloat;
     void* cameraClass = nullptr;
     void* renderFeatureClass = nullptr;
     FieldInfo* shadowSettingField = nullptr;
@@ -431,6 +432,71 @@ namespace {
         ambient = std::move(next);
     }
 
+    // --------------------------------------------------------- material shade
+    // Face and body share one shader. Its per-material float _ShadeOn decides whether the
+    // light direction (and self-shadow) picks the toon shade: body materials ship with 1,
+    // face and most hair materials with 0, so those never go dark when backlit.
+    // ponytail: our own writes are recognised by this exact value instead of tracking
+    // material lifetimes; track them if the game ever stores fractions in _ShadeOn.
+    constexpr float ShadeMarker = 0.999f;
+
+    struct ShadeOverride {  // GUI thread writes, main thread reads
+        bool face = false, hair = false;
+    } shadeOverride;
+
+    std::atomic<int> shadeFaceCount{ 0 }, shadeHairCount{ 0 };
+    Scan characterScan;
+    Il2CppReflectionType* rendererType = nullptr;
+    int shadeOnId = 0;
+
+    void ApplyShade() {
+        if (!rendererType || !getGameObject || !getComponents || !getSharedMaterials || !getShader || !getFloat || !setFloat || !shadeOnId) return;
+        characterScan.Rescan();
+        characterScan.Refresh();
+        std::unordered_map<Il2CppObject*, int> groups;  // shader -> 0 other, 1 face/skin, 2 hair
+        std::unordered_set<Il2CppObject*> seen;
+        int faces = 0, hairs = 0;
+        for (auto character : characterScan.alive) {
+            auto gameObject = Call(getGameObject, character);
+            bool yes = true, no = false;
+            // (type, useSearchTypeAsArrayReturnType, recursive, includeInactive, reverse, resultList)
+            void* args[6]{ rendererType, &no, &yes, &no, &no, nullptr };
+            auto renderers = gameObject ? Call(getComponents, gameObject, args) : nullptr;
+            const auto rendererCount = renderers ? il2cpp_array_length(renderers) : 0;
+            for (uint32_t r = 0; r < rendererCount; ++r) {
+                auto renderer = *il2cpp_array_addr(renderers, Il2CppObject*, r);
+                auto materials = renderer ? Call(getSharedMaterials, renderer) : nullptr;
+                const auto materialCount = materials ? il2cpp_array_length(materials) : 0;
+                for (uint32_t m = 0; m < materialCount; ++m) {
+                    auto material = *il2cpp_array_addr(materials, Il2CppObject*, m);
+                    if (!Alive(material) || !seen.insert(material).second) continue;
+                    auto shader = Call(getShader, material);
+                    if (!shader) continue;
+                    auto group = groups.find(shader);
+                    if (group == groups.end()) {
+                        const auto name = NameOf(shader);
+                        group = groups.emplace(shader, name == "Anim2D3D/CharacterOutline" ? 1 : name.rfind("Anim2D3D/Hair", 0) == 0 ? 2 : 0).first;
+                    }
+                    if (!group->second) continue;  // only these shaders declare _ShadeOn
+                    void* id[1]{ &shadeOnId };
+                    auto boxed = Call(getFloat, material, id);
+                    if (!boxed) continue;
+                    const float value = *static_cast<float*>(il2cpp_object_unbox(boxed));
+                    if (value != 0 && value != ShadeMarker) continue;  // already on by the game's choice
+                    const bool face = group->second == 1;
+                    ++(face ? faces : hairs);
+                    const bool want = enabled && (face ? shadeOverride.face : shadeOverride.hair);
+                    if (want == (value == ShadeMarker)) continue;
+                    float next = want ? ShadeMarker : 0.0f;
+                    void* set[2]{ &shadeOnId, &next };
+                    Call(setFloat, material, set);
+                }
+            }
+        }
+        shadeFaceCount = faces;
+        shadeHairCount = hairs;
+    }
+
     bool sceneDirty = false;
 
     void ApplyScene(Il2CppObject* camera) {
@@ -438,12 +504,20 @@ namespace {
         else if (!sceneDirty) return;  // nothing of ours left in the scene
 
         static ULONGLONG lastScan = 0, lastReadOut = 0;
+        static bool lastFace = false, lastHair = false;
         const auto now = GetTickCount64();
-        if (enabled && now - lastScan >= 1000) {
+        const bool scan = enabled && now - lastScan >= 1000;
+        if (scan) {
             lastScan = now;
             RescanLights();
             characterLightingScan.Rescan();
             constraintScan.Rescan();
+        }
+        // New characters are picked up by the scan; a toggle or the restore pass acts at once.
+        if (scan || !enabled || shadeOverride.face != lastFace || shadeOverride.hair != lastHair) {
+            lastFace = shadeOverride.face;
+            lastHair = shadeOverride.hair;
+            ApplyShade();
         }
         ApplyLights(camera);
         characterLightingScan.Refresh();
@@ -603,6 +677,20 @@ namespace {
 
         if (opImplicit && findObjects) lightScan.type = TypeObject(lightClass);
 
+        getGameObject = Method(Class(core, "UnityEngine", "Component"), "get_gameObject", 0);
+        getComponents = Method(Class(core, "UnityEngine", "GameObject"), "GetComponentsInternal", 6);
+        auto rendererClass = Class(core, "UnityEngine", "Renderer");
+        rendererType = TypeObject(rendererClass);
+        getSharedMaterials = Method(rendererClass, "GetSharedMaterialArray", 0);
+        auto materialClass = Class(core, "UnityEngine", "Material");
+        getShader = Method(materialClass, "get_shader", 0);
+        getFloat = Method(materialClass, "GetFloatImpl", 1);   // (int nameID)
+        setFloat = Method(materialClass, "SetFloatImpl", 2);   // (int nameID, float value)
+        void* shadeOnName[1]{ il2cpp_string_new("_ShadeOn") };
+        if (auto id = Call(Method(Class(core, "UnityEngine", "Shader"), "PropertyToID", 1), nullptr, shadeOnName))
+            shadeOnId = *static_cast<int*>(il2cpp_object_unbox(id));
+        if (opImplicit && findObjects) characterScan.type = TypeObject(Class("PRISM.Legacy.dll", "PRISM", "Character"));
+
         auto characterLightingClass = Class(prism, "PRISM.Rendering", "CharacterLighting");
         updateShaderProperties = Method(characterLightingClass, "_updateShaderProperties", 0);
         Bind(characterLighting, "Character lighting (toon shade + rim)", characterLightingClass, {
@@ -728,6 +816,9 @@ namespace {
         AppendTarget(out, lightConstraint);
         AppendTarget(out, shadowVolume);
         AppendTarget(out, shadowSettings);
+        out += "Materials with light direction off (_ShadeOn = 0): face/skin " + std::to_string(shadeFaceCount.load()) +
+            (shadeOverride.face ? " (overridden)" : "") + ", hair " + std::to_string(shadeHairCount.load()) +
+            (shadeOverride.hair ? " (overridden)" : "") + "\n";
         out += "Personal light [" + std::to_string(slots.size()) + "]\n";
         for (auto& [index, color] : slots) {
             snprintf(line, sizeof line, "  slot %d = (%.3f, %.3f, %.3f, %.3f)\n", index, color.r, color.g, color.b, color.a);
@@ -858,6 +949,18 @@ void DrawGui() {
             "Off: yaw and pitch are world angles, as in the Rotation column.");
     }
 
+    if (ImGui::CollapsingHeader("Character shading", ImGuiTreeNodeFlags_DefaultOpen)) {
+        char label[96];
+        snprintf(label, sizeof label, "Face follows light direction  [%d]###shadeFace", shadeFaceCount.load());
+        ImGui::Checkbox(label, &shadeOverride.face);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+            "Face and body use the same shader, but face materials ship with its light-direction\n"
+            "term switched off (_ShadeOn = 0), so a face never takes the dark toon shade.\n"
+            "This switches it on, as on the body. It also lets the face receive self-shadow.\n"
+            "[n] = materials found that have it off.");
+        snprintf(label, sizeof label, "Hair follows light direction  [%d]###shadeHair", shadeHairCount.load());
+        ImGui::Checkbox(label, &shadeOverride.hair);
+    }
     DrawTarget(characterLighting);
     DrawTarget(shadowVolume);
     DrawTarget(shadowSettings);

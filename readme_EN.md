@@ -189,6 +189,7 @@ Check `Lighting tools` in the plugin GUI to open the `Lighting` window. Nothing 
 | Section | What it shows and overrides |
 | ------- | --------------------------- |
 | Lights | Every active light with its type, color, intensity and rotation. Overrides apply to directional lights (optionally only those whose name contains the filter text): color, intensity, direction. With `Direction follows the camera`, yaw 0 / pitch 0 lights characters from the camera so they are never backlit. |
+| Character shading | `Face follows light direction` / `Hair follows light direction`. Face and body share one shader, but face (and most hair) materials ship with its light-direction term off (`_ShadeOn = 0`), so they never take the dark toon shade when backlit. These switches turn it on, as on the body. `[n]` is the number of such materials found on the characters in the scene. |
 | Character lighting | The game's global toon-shade and rim-light parameters (`_DiffuseBorder`, `_DiffuseBlur`, `_Rim*`). |
 | Character self-shadow | The self-shadow map settings, both the per-scene volume and the renderer defaults (enable, light-direction source, angles, range, biases). |
 | Light direction constraint | The offset of the component that some scenes use to re-aim lights. `[0]` means the scene has none. |
