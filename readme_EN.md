@@ -196,7 +196,7 @@ Check `Lighting tools` in the plugin GUI to open the `Lighting` window. Nothing 
 | Personal light | The per-character tint the game sets, and one override color for all characters. |
 | Ambient | Read-only. |
 
-`Copy snapshot to clipboard` copies all of the game's current values as text. To find out why a scene looks wrong, take one snapshot there and one in a scene that looks right (overrides off) and compare them.
+`Copy current lighting` copies the lighting in effect right now to the clipboard as JSON: every setting in the sections above (lights, character shading, character lighting, self-shadow, light direction constraint, personal light), using its override where one is on and the game's current value otherwise. Light values are taken from the `(main)` light and the personal light from the first character slot. `Paste lighting` applies such JSON and ticks the override of every setting it contains, so the game can no longer change them. `Unlock all` unticks every override at once and hands all values back to the game.
 
 Values are written right before each camera renders, so the game's Timeline cannot overwrite them. If the window shows `Render callback inactive`, the game version changed the hooked method and light overrides may flicker.
 

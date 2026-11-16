@@ -742,19 +742,6 @@ namespace {
         }
     }
 
-    std::string Format(Kind kind, const float* v) {
-        char text[96];
-        switch (kind) {
-        case Kind::Bool: return v[0] != 0 ? "true" : "false";
-        case Kind::Int: snprintf(text, sizeof text, "%d", static_cast<int>(v[0])); break;
-        case Kind::Float: snprintf(text, sizeof text, "%.4g", v[0]); break;
-        case Kind::Vec2: snprintf(text, sizeof text, "(%.4g, %.4g)", v[0], v[1]); break;
-        case Kind::Vec3: snprintf(text, sizeof text, "(%.4g, %.4g, %.4g)", v[0], v[1], v[2]); break;
-        default: snprintf(text, sizeof text, "(%.4g, %.4g, %.4g, %.4g)", v[0], v[1], v[2], v[3]); break;
-        }
-        return text;
-    }
-
     void DrawField(Field& field) {
         ImGui::PushID(&field);
         if (field.kind == Kind::Unknown) {
@@ -793,42 +780,133 @@ namespace {
         ImGui::PopID();
     }
 
-    void AppendTarget(std::string& out, Target& target) {
-        out += std::string(target.label) + " [" + std::to_string(target.instances.load()) + "]\n";
-        if (!target.instances) return;
-        for (auto& field : target.fields) {
-            if (field.kind == Kind::Unknown) continue;
-            out += std::string("  ") + field.name + " = " + Format(field.kind, field.game) + (field.on ? "  (overridden)" : "") + "\n";
-        }
+    // ------------------------------------------------------------ copy / paste
+    using Json = rapidjson::Value;
+    using Allocator = rapidjson::Document::AllocatorType;
+
+    struct NamedTarget { const char* key; Target* target; };
+    const NamedTarget namedTargets[]{
+        { "characterLighting", &characterLighting }, { "shadowVolume", &shadowVolume },
+        { "shadowSettings", &shadowSettings }, { "lightConstraint", &lightConstraint } };
+
+    Json Numbers(const float* v, int count, Allocator& a) {
+        Json array(rapidjson::kArrayType);
+        for (int i = 0; i < count; ++i) array.PushBack(std::isfinite(v[i]) ? v[i] : 0.0f, a);  // JSON has no NaN/Inf
+        return array;
     }
 
-    std::string Snapshot(const std::vector<LightRow>& rows, const Ambient& amb, const std::map<int, Color_t>& slots) {
-        std::string out = "[scsp lighting snapshot] values are the game's own; (overridden) marks an active override\n";
-        char line[320];
-        out += "Lights [" + std::to_string(rows.size()) + "]\n";
-        for (auto& row : rows) {
-            snprintf(line, sizeof line, "  %s | %s%s%s | color (%.3f, %.3f, %.3f) | intensity %.3f | euler (%.1f, %.1f, %.1f)\n",
-                row.name.c_str(), LightTypeName(row.type), row.enabled ? "" : " (disabled)", row.main ? " MAIN" : "",
-                row.color.r, row.color.g, row.color.b, row.intensity, row.euler.x, row.euler.y, row.euler.z);
-            out += line;
+    float Wrap180(float degrees) { return degrees > 180.0f ? degrees - 360.0f : degrees; }
+
+    // What is in effect this frame: the override where one is on, else the game's own value.
+    // ponytail: the panel has one light override and one personal colour, so an unlocked scene
+    // is captured from its main light and its first character slot; go per light / per slot
+    // if scenes with differing ones need to round-trip exactly.
+    std::string CopyLighting(const std::vector<LightRow>& rows, const std::map<int, Color_t>& slots) {
+        rapidjson::Document doc(rapidjson::kObjectType);
+        auto& a = doc.GetAllocator();
+        doc.AddMember("scspLighting", 1, a);
+
+        auto main = std::find_if(rows.begin(), rows.end(), [](const LightRow& row) { return row.main; });
+        const bool hasMain = main != rows.end();
+        Json lightsJson(rapidjson::kObjectType);
+        lightsJson.AddMember("filter", Json(lightOverride.filter, a), a);
+        if (lightOverride.colorOn) lightsJson.AddMember("color", Numbers(lightOverride.color, 3, a), a);
+        else if (hasMain) lightsJson.AddMember("color", Numbers(&main->color.r, 3, a), a);
+        if (lightOverride.intensityOn) lightsJson.AddMember("intensity", Numbers(&lightOverride.intensity, 1, a), a);
+        else if (hasMain) lightsJson.AddMember("intensity", Numbers(&main->intensity, 1, a), a);
+        if (lightOverride.directionOn || hasMain) {
+            // A light's world rotation is Euler(pitch, yaw, roll); roll does not matter for a directional light.
+            const float yawPitch[2]{ lightOverride.directionOn ? lightOverride.yaw : Wrap180(main->euler.y),
+                lightOverride.directionOn ? lightOverride.pitch : Wrap180(main->euler.x) };
+            lightsJson.AddMember("yawPitch", Numbers(yawPitch, 2, a), a);
+            lightsJson.AddMember("followCamera", lightOverride.directionOn && lightOverride.relative, a);
         }
-        AppendTarget(out, characterLighting);
-        AppendTarget(out, lightConstraint);
-        AppendTarget(out, shadowVolume);
-        AppendTarget(out, shadowSettings);
-        out += "Materials with light direction off (_ShadeOn = 0): face/skin " + std::to_string(shadeFaceCount.load()) +
-            (shadeOverride.face ? " (overridden)" : "") + ", hair " + std::to_string(shadeHairCount.load()) +
-            (shadeOverride.hair ? " (overridden)" : "") + "\n";
-        out += "Personal light [" + std::to_string(slots.size()) + "]\n";
-        for (auto& [index, color] : slots) {
-            snprintf(line, sizeof line, "  slot %d = (%.3f, %.3f, %.3f, %.3f)\n", index, color.r, color.g, color.b, color.a);
-            out += line;
+        doc.AddMember("lights", lightsJson, a);
+
+        Json shading(rapidjson::kObjectType);
+        shading.AddMember("face", shadeOverride.face, a);
+        shading.AddMember("hair", shadeOverride.hair, a);
+        doc.AddMember("shading", shading, a);
+
+        for (auto& named : namedTargets) {
+            Json fields(rapidjson::kObjectType);
+            for (auto& field : named.target->fields) {
+                if (field.kind == Kind::Unknown || !(field.on || named.target->instances)) continue;
+                fields.AddMember(rapidjson::StringRef(field.name), Numbers(field.on ? field.value : field.game, Count(field.kind), a), a);
+            }
+            doc.AddMember(rapidjson::StringRef(named.key), fields, a);
         }
-        snprintf(line, sizeof line, "Ambient: mode %s | sky (%.3f, %.3f, %.3f) | equator (%.3f, %.3f, %.3f) | ground (%.3f, %.3f, %.3f) | intensity %.3f | sun %s\n",
-            AmbientModeName(amb.mode), amb.sky.r, amb.sky.g, amb.sky.b, amb.equator.r, amb.equator.g, amb.equator.b,
-            amb.ground.r, amb.ground.g, amb.ground.b, amb.intensity, amb.sun.c_str());
-        out += line;
-        return out;
+
+        if (personalOverride.on) doc.AddMember("personalLight", Numbers(personalOverride.color, 4, a), a);
+        else if (!slots.empty()) doc.AddMember("personalLight", Numbers(&slots.begin()->second.r, 4, a), a);
+
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        doc.Accept(writer);
+        return buffer.GetString();
+    }
+
+    const Json* Member(const Json& parent, const char* name, rapidjson::Type type) {
+        auto member = parent.FindMember(name);
+        return member != parent.MemberEnd() && member->value.GetType() == type ? &member->value : nullptr;
+    }
+
+    bool Floats(const Json& parent, const char* name, float* out, int count) {
+        auto array = Member(parent, name, rapidjson::kArrayType);
+        if (!array || static_cast<int>(array->Size()) < count) return false;
+        for (int i = 0; i < count; ++i) if (!(*array)[i].IsNumber()) return false;
+        for (int i = 0; i < count; ++i) out[i] = (*array)[i].GetFloat();
+        return true;
+    }
+
+    // Locks every setting found in the text; returns how many, or -1 if it is not ours.
+    int PasteLighting(const std::string& text) {
+        rapidjson::Document doc;
+        doc.Parse(text.c_str());
+        if (doc.HasParseError() || !doc.IsObject() || !doc.HasMember("scspLighting")) return -1;
+        int locked = 0;
+
+        if (auto lightsJson = Member(doc, "lights", rapidjson::kObjectType)) {
+            if (auto filter = Member(*lightsJson, "filter", rapidjson::kStringType))
+                strncpy_s(lightOverride.filter, filter->GetString(), _TRUNCATE);
+            if (Floats(*lightsJson, "color", lightOverride.color, 3)) { lightOverride.colorOn = true; ++locked; }
+            if (Floats(*lightsJson, "intensity", &lightOverride.intensity, 1)) { lightOverride.intensityOn = true; ++locked; }
+            float yawPitch[2];
+            if (Floats(*lightsJson, "yawPitch", yawPitch, 2)) {
+                auto follow = lightsJson->FindMember("followCamera");
+                lightOverride.relative = follow != lightsJson->MemberEnd() && follow->value.IsBool() && follow->value.GetBool();
+                lightOverride.yaw = yawPitch[0];
+                lightOverride.pitch = yawPitch[1];
+                lightOverride.directionOn = true;
+                ++locked;
+            }
+        }
+        if (auto shading = Member(doc, "shading", rapidjson::kObjectType)) {
+            auto face = shading->FindMember("face"), hair = shading->FindMember("hair");
+            if (face != shading->MemberEnd() && face->value.IsBool()) { shadeOverride.face = face->value.GetBool(); ++locked; }
+            if (hair != shading->MemberEnd() && hair->value.IsBool()) { shadeOverride.hair = hair->value.GetBool(); ++locked; }
+        }
+        for (auto& named : namedTargets) {
+            auto fields = Member(doc, named.key, rapidjson::kObjectType);
+            if (!fields) continue;
+            for (auto& field : named.target->fields) {
+                float value[4]{};
+                if (field.kind == Kind::Unknown || !Floats(*fields, field.name, value, Count(field.kind))) continue;
+                memcpy(field.value, value, sizeof field.value);
+                field.on = true;
+                ++locked;
+            }
+        }
+        if (Floats(doc, "personalLight", personalOverride.color, 4)) { personalOverride.on = true; ++locked; }
+        return locked;
+    }
+
+    void UnlockAll() {
+        lightOverride.colorOn = lightOverride.intensityOn = lightOverride.directionOn = false;
+        shadeOverride.face = shadeOverride.hair = false;
+        for (auto& named : namedTargets)
+            for (auto& field : named.target->fields) field.on = false;
+        personalOverride.on = false;
     }
 }
 
@@ -886,15 +964,34 @@ void DrawGui() {
         slots = personal;
     }
 
-    if (ImGui::Button("Copy snapshot to clipboard")) {
-        auto text = Snapshot(rows, amb, slots);
-        WriteClipboard(text);
+    static std::string status;
+    if (ImGui::Button("Copy current lighting")) {
+        auto text = CopyLighting(rows, slots);
+        status = WriteClipboard(text) ? "Copied." : "Failed to write clipboard.";
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("(?)");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip(
-        "Copies every value below as text. Take one in a scene that looks right and one\n"
-        "in a scene that looks wrong, with overrides off, and compare them.");
+        "Copies the lighting in effect right now as JSON: each setting's override where one is on,\n"
+        "else the game's current value. Lights are taken from the (main) light and the personal\n"
+        "light from the first slot. Ambient is read-only and not included.");
+    ImGui::SameLine();
+    if (ImGui::Button("Paste lighting")) {
+        std::string text;
+        const int locked = ReadClipboard(&text) ? PasteLighting(text) : -1;
+        status = locked < 0 ? "Clipboard has no lighting settings." : "Pasted and locked " + std::to_string(locked) + " settings.";
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+        "Applies copied lighting and ticks the override of every setting it contains,\n"
+        "so the game cannot change them until they are unlocked.");
+    ImGui::SameLine();
+    if (ImGui::Button("Unlock all")) {
+        UnlockAll();
+        status = "All overrides off.";
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unticks every override; the game's own values take over again.");
+    if (!status.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", status.c_str());
+    }
     if (!renderHookLive)
         ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "Render callback inactive: light overrides may be overwritten by the game.");
     if (!addRenderPassesOriginal) ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "Self-shadow overrides unavailable in this game version.");
