@@ -481,6 +481,7 @@ namespace SCGUILoop {
 			loadedCameraMotionSlot = -1;
 		}
 
+		const float slotNameWidth = 16 * ImGui::CalcTextSize("W").x + 2 * ImGui::GetStyle().FramePadding.x;
 		for (int i = 0; i < static_cast<int>(cameraMotionSlots.size()); ++i) {
 			ImGui::PushID(0x434d0000 + i);
 			auto& slot = cameraMotionSlots[i];
@@ -543,7 +544,7 @@ namespace SCGUILoop {
 			else {
 				ImGui::PushStyleColor(ImGuiCol_Button, (ImVec4)ImColor(0.5f, 0.5f, 0.5f, 1.0f));
 			}
-			ImGui::Button(slotName.c_str(), ImVec2(80, 0));
+			ImGui::Button(slotName.c_str(), ImVec2(slotNameWidth, 0));
 			ImGui::PopStyleColor();
 			if (!slot.payload.empty()) {
 				ImGui::SameLine();

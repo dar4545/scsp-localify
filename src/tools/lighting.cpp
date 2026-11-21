@@ -266,14 +266,15 @@ namespace {
         bool wrote = false;
     };
 
-    template <class T>
-    void Drive(Prop<T>& prop, MethodInfo* get, MethodInfo* set, void* self, bool on, const T& desired) {
+    template <class T, class Override>
+    void Drive(Prop<T>& prop, MethodInfo* get, MethodInfo* set, void* self, bool on, Override overrideValue) {
         if (!on && !prop.wrote) return;
         T current{};
         if (!Get(get, self, current)) return;
         const bool ours = prop.wrote && !memcmp(&current, &prop.readback, sizeof(T));
         if (!ours) prop.game = current;
         if (on) {
+            const T desired = overrideValue(prop.game);
             if (!ours || memcmp(&current, &desired, sizeof(T))) {
                 Set(set, self, desired);
                 Get(get, self, prop.readback);
@@ -318,6 +319,8 @@ namespace {
         float color[3]{ 1, 1, 1 };
         bool intensityOn = false;
         float intensity = 1;
+        bool intensityRatioOn = false;
+        float intensityRatio = 1;
         bool directionOn = false;
         float yaw = 0, pitch = 30;
         bool relative = true;
@@ -386,11 +389,15 @@ namespace {
             if (!Alive(state.light)) continue;
             const bool match = enabled && Matches(state);
             const Color_t color{ lightOverride.color[0], lightOverride.color[1], lightOverride.color[2], state.color.game.a };
-            Drive(state.color, getColor, setColor, state.light, match && lightOverride.colorOn, color);
-            Drive(state.intensity, getIntensity, setIntensity, state.light, match && lightOverride.intensityOn, lightOverride.intensity);
+            Drive(state.color, getColor, setColor, state.light, match && lightOverride.colorOn,
+                [&](const Color_t&) { return color; });
+            Drive(state.intensity, getIntensity, setIntensity, state.light,
+                match && (lightOverride.intensityOn || lightOverride.intensityRatioOn),
+                [](float original) { return lightOverride.intensityRatioOn ? original * lightOverride.intensityRatio : lightOverride.intensity; });
             // Without a camera to be relative to, leave the previous frame's rotation alone.
             const bool direct = match && lightOverride.directionOn;
-            if (!direct || rotationKnown) Drive(state.rotation, getRotation, setRotation, state.transform, direct, rotation);
+            if (!direct || rotationKnown) Drive(state.rotation, getRotation, setRotation, state.transform, direct,
+                [&](const Quaternion_t&) { return rotation; });
         }
     }
 
@@ -812,7 +819,8 @@ namespace {
         lightsJson.AddMember("filter", Json(lightOverride.filter, a), a);
         if (lightOverride.colorOn) lightsJson.AddMember("color", Numbers(lightOverride.color, 3, a), a);
         else if (hasMain) lightsJson.AddMember("color", Numbers(&main->color.r, 3, a), a);
-        if (lightOverride.intensityOn) lightsJson.AddMember("intensity", Numbers(&lightOverride.intensity, 1, a), a);
+        if (lightOverride.intensityRatioOn) lightsJson.AddMember("intensityRatio", Numbers(&lightOverride.intensityRatio, 1, a), a);
+        else if (lightOverride.intensityOn) lightsJson.AddMember("intensity", Numbers(&lightOverride.intensity, 1, a), a);
         else if (hasMain) lightsJson.AddMember("intensity", Numbers(&main->intensity, 1, a), a);
         if (lightOverride.directionOn || hasMain) {
             // A light's world rotation is Euler(pitch, yaw, roll); roll does not matter for a directional light.
@@ -870,7 +878,18 @@ namespace {
             if (auto filter = Member(*lightsJson, "filter", rapidjson::kStringType))
                 strncpy_s(lightOverride.filter, filter->GetString(), _TRUNCATE);
             if (Floats(*lightsJson, "color", lightOverride.color, 3)) { lightOverride.colorOn = true; ++locked; }
-            if (Floats(*lightsJson, "intensity", &lightOverride.intensity, 1)) { lightOverride.intensityOn = true; ++locked; }
+            float ratio;
+            if (Floats(*lightsJson, "intensityRatio", &ratio, 1) && ratio >= 0 && ratio <= 1) {
+                lightOverride.intensityRatio = ratio;
+                lightOverride.intensityRatioOn = true;
+                lightOverride.intensityOn = false;
+                ++locked;
+            }
+            else if (Floats(*lightsJson, "intensity", &lightOverride.intensity, 1)) {
+                lightOverride.intensityOn = true;
+                lightOverride.intensityRatioOn = false;
+                ++locked;
+            }
             float yawPitch[2];
             if (Floats(*lightsJson, "yawPitch", yawPitch, 2)) {
                 auto follow = lightsJson->FindMember("followCamera");
@@ -902,6 +921,7 @@ namespace {
     }
 
     void UnlockAll() {
+        lightOverride.intensityRatioOn = false;
         lightOverride.colorOn = lightOverride.intensityOn = lightOverride.directionOn = false;
         shadeOverride.face = shadeOverride.hair = false;
         for (auto& named : namedTargets)
@@ -1030,9 +1050,15 @@ void DrawGui() {
         ImGui::Checkbox("##colorOn", &lightOverride.colorOn);
         ImGui::SameLine();
         ImGui::ColorEdit3("Color", lightOverride.color, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
-        ImGui::Checkbox("##intensityOn", &lightOverride.intensityOn);
+        if (ImGui::Checkbox("##intensityOn", &lightOverride.intensityOn) && lightOverride.intensityOn)
+            lightOverride.intensityRatioOn = false;
         ImGui::SameLine();
         ImGui::DragFloat("Intensity", &lightOverride.intensity, 0.01f, 0.0f, 8.0f);
+        if (ImGui::Checkbox("##intensityRatioOn", &lightOverride.intensityRatioOn) && lightOverride.intensityRatioOn)
+            lightOverride.intensityOn = false;
+        ImGui::SameLine();
+        ImGui::SliderFloat("Intensity Ratio", &lightOverride.intensityRatio, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Multiplies each matching light's in-game intensity as it changes.");
         ImGui::Checkbox("##directionOn", &lightOverride.directionOn);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(ImGui::CalcItemWidth() * 0.5f);
