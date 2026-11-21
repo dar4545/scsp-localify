@@ -164,11 +164,11 @@ Detailed descriptions of properties can be checked at the official document: htt
 
 | Configuration Item                  | Default Value                |
 | ----------------------------------- | ---------------------------- |
-| magicacloth_override                | `false`                      |
+| magicacloth_override                | `true`                       |
 | magicacloth_inertia_min †           | `1.0f`                       |
 | magicacloth_inertia_max †           | `1.0f`                       |
 | magicacloth_radius_min †            | `0.002f`                     |
-| magicacloth_radius_max †            | `0.1f`                       |
+| magicacloth_radius_max †            | `0.09f`                      |
 | magicacloth_damping                 | `0.01f`                      |
 | magicacloth_movementSpeedLimit      | `10.0f`                      |
 | magicacloth_rotationSpeedLimit      | `1440.0f`                    |

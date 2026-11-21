@@ -481,7 +481,7 @@ namespace SCGUILoop {
 			loadedCameraMotionSlot = -1;
 		}
 
-		const float slotNameWidth = 16 * ImGui::CalcTextSize("W").x + 2 * ImGui::GetStyle().FramePadding.x;
+		const float slotNameWidth = ImGui::CalcTextSize("CameraMotionSlot").x + 2 * ImGui::GetStyle().FramePadding.x;
 		for (int i = 0; i < static_cast<int>(cameraMotionSlots.size()); ++i) {
 			ImGui::PushID(0x434d0000 + i);
 			auto& slot = cameraMotionSlots[i];
@@ -632,7 +632,7 @@ namespace SCGUILoop {
 			ImGui::SameLine();
 			HELP_TOOLTIP("(?)", "阅读故事内容时会上传故事ID，理论上可追查非法数据。\nStory id will be uploaded when reading, and the invalid data can be tracked technically.");
 
-			if (ImGui::CollapsingHeader("Resolution Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
+			if (ImGui::CollapsingHeader("Resolution Settings")) {
 				ImGui::Text("Window Resolution Settings");
 
 				if (ImGui::Button("720P")) {
@@ -979,7 +979,7 @@ namespace SCGUILoop {
 				}
 			}
 
-			if (ImGui::CollapsingHeader("Assets", ImGuiTreeNodeFlags_DefaultOpen)) {
+			if (ImGui::CollapsingHeader("Assets")) {
 				ImGui::Checkbox("Use unsafe probing for unknown shaders", &g_shader_unsafe_probing);
 				HELP_TOOLTIP("(?)", "对不认识的渲染程序使用unsafe实现迅速检查，但随游戏引擎版本更新有崩溃风险。\nUse unsafe probing for unknown shaders extream quickly, with crash risk after game engine updates.");
 				ImGui::Checkbox("Use quick probing for unknown shaders (when not unsafe)", &g_shader_quickprobing);
@@ -1009,7 +1009,7 @@ namespace SCGUILoop {
 				}
 			}
 
-			if (ImGui::CollapsingHeader("Poses", ImGuiTreeNodeFlags_DefaultOpen)) {
+			if (ImGui::CollapsingHeader("Poses")) {
 				PosesLoop();
 			}
 
