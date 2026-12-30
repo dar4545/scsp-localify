@@ -1,6 +1,8 @@
 #include <stdinclude.hpp>
 #include <rapidjson/error/en.h>
 
+extern HWND hwnd;
+
 namespace debug {
 	void DumpRelationMemoryHex(const void* target, const size_t length)
 	{
@@ -262,47 +264,97 @@ LONG WINAPI seh_filter(EXCEPTION_POINTERS* ep) {
 
 
 bool WriteClipboard(std::string& text) {
-	if (!OpenClipboard(nullptr)) return false;
-	EmptyClipboard();
+	const int wideLength = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), -1, nullptr, 0);
+	if (!wideLength) return false;
 
-	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
-	if (!hMem) {
-		CloseClipboard();
+	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(wideLength) * sizeof(wchar_t));
+	if (!hMem) return false;
+
+	auto* wideText = static_cast<wchar_t*>(GlobalLock(hMem));
+	if (!wideText) {
+		GlobalFree(hMem);
 		return false;
 	}
-
-	auto lock = GlobalLock(hMem);
-	if (!lock) {
-		CloseClipboard();
-		return false;
-	}
-	memcpy(lock, text.c_str(), text.size() + 1);
+	const bool converted = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), -1, wideText, wideLength) != 0;
 	GlobalUnlock(hMem);
+	if (!converted || !IsWindow(hwnd) || !OpenClipboard(hwnd)) {
+		GlobalFree(hMem);
+		return false;
+	}
 
-	SetClipboardData(CF_TEXT, hMem);
+	if (!EmptyClipboard() || !SetClipboardData(CF_UNICODETEXT, hMem)) {
+		GlobalFree(hMem);
+		CloseClipboard();
+		return false;
+	}
+
 	CloseClipboard();
 	return true;
 }
 
 bool ReadClipboard(std::string* text) {
-	if (!text || !OpenClipboard(nullptr)) return false;
+	if (!text || !IsWindow(hwnd) || !OpenClipboard(hwnd)) return false;
 
-	HANDLE hData = GetClipboardData(CF_TEXT);
-	if (hData == nullptr) {
+	UINT sourceFormat = 0;
+	for (UINT available = EnumClipboardFormats(0); available; available = EnumClipboardFormats(available)) {
+		if (available == CF_UNICODETEXT || available == CF_TEXT || available == CF_OEMTEXT) {
+			sourceFormat = available;
+			break;
+		}
+	}
+
+	// Windows supplies Unicode for ANSI/OEM text. Older plugin versions
+	// stored raw UTF-8 as CF_TEXT, so retain it only if it decodes as UTF-8.
+	UINT format = sourceFormat ? CF_UNICODETEXT : 0;
+	if (sourceFormat == CF_TEXT) {
+		auto ansi = GetClipboardData(CF_TEXT);
+		auto bytes = ansi ? static_cast<const char*>(GlobalLock(ansi)) : nullptr;
+		if (bytes) {
+			const size_t size = GlobalSize(ansi);
+			const size_t length = strnlen_s(bytes, size);
+			if (length < size && length <= INT_MAX && (!length ||
+				MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, int(length), nullptr, 0)))
+				format = CF_TEXT;
+			GlobalUnlock(ansi);
+		}
+	}
+	HGLOBAL hData = format ? static_cast<HGLOBAL>(GetClipboardData(format)) : nullptr;
+	const SIZE_T dataSize = hData ? GlobalSize(hData) : 0;
+	void* data = dataSize ? GlobalLock(hData) : nullptr;
+	if (!data) {
 		CloseClipboard();
 		return false;
 	}
 
-	char* pszText = static_cast<char*>(GlobalLock(hData));
-	if (pszText == nullptr) {
-		CloseClipboard();
-		return false;
+	std::string result;
+	bool success = false;
+	if (format == CF_UNICODETEXT) {
+		const auto* begin = static_cast<const wchar_t*>(data);
+		const auto* end = begin + dataSize / sizeof(wchar_t);
+		const auto* terminator = std::find(begin, end, L'\0');
+		if (terminator != end) {
+			const int length = static_cast<int>(terminator - begin);
+			const int utf8Length = length ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, begin, length, nullptr, 0, nullptr, nullptr) : 0;
+			if (!length || utf8Length) {
+				result.resize(utf8Length);
+				success = !length || WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, begin, length, result.data(), utf8Length, nullptr, nullptr) != 0;
+			}
+		}
+	}
+	else {
+		const auto* begin = static_cast<const char*>(data);
+		const auto* end = begin + dataSize;
+		const auto* terminator = std::find(begin, end, '\0');
+		if (terminator != end) {
+			result.assign(begin, terminator);
+			success = true;
+		}
 	}
 
-	*text = pszText;
 	GlobalUnlock(hData);
 	CloseClipboard();
-	return true;
+	if (success) *text = std::move(result);
+	return success;
 }
 
 
