@@ -187,21 +187,31 @@ Detailed descriptions of properties can be checked at the official document: htt
 
 # Lighting tools
 
-Check `Lighting tools` in the plugin GUI to open the `Lighting` window. Nothing in the game is touched until it is checked once, and unchecking an override (or `Lighting tools` itself) puts the game's own value back. Settings are not saved between sessions.
+Check `Lighting tools` in the plugin GUI to open the `Lighting` window. Nothing in the game is touched until it is checked once. Locks stay active when the window closes, an MV restarts or a different MV loads. Personal lights follow stage positions across cast changes. Release a lock manually to restore game control. Locks expire when the game exits.
+
+The scene table includes native Unity lights under inactive parents and marks them `inactive`. In an MV, `Stage light effects` also lists recognized spotlight beams and lasers drawn by renderers or particles. Its Lock and On/off controls share the same state as the Post-processing panel. Use `Copy current effects` to save these effects.
 
 | Section | What it shows and overrides |
 | ------- | --------------------------- |
-| Lights | Every active light with its type, color, intensity and rotation. Overrides apply to directional lights (optionally only those whose name contains the filter text): color, intensity, direction. With `Direction follows the camera`, yaw 0 / pitch 0 lights characters from the camera so they are never backlit. |
+| Lights | The scene lights table stays visible, with the shared directional controls shown below it by default. Select a row to open that light's editor in the same space. Click `Shared directional settings` to return to the shared controls. Individual light locks take priority over shared settings. The individual editor lets you set the light's color, fix its intensity or scale its animated intensity from 0 to 1. Directional and spot lights can aim in world or camera space. Point and spot lights also have position and range. |
 | Character shading | `Face follows light direction` / `Hair follows light direction`. Face and body share one shader, but face (and most hair) materials ship with its light-direction term off (`_ShadeOn = 0`), so they never take the dark toon shade when backlit. These switches turn it on, as on the body. `[n]` is the number of such materials found on the characters in the scene. |
 | Character lighting | The game's global toon-shade and rim-light parameters (`_DiffuseBorder`, `_DiffuseBlur`, `_Rim*`). |
 | Character self-shadow | The self-shadow map settings, both the per-scene volume and the renderer defaults (enable, light-direction source, angles, range, biases). |
 | Light direction constraint | The offset of the component that some scenes use to re-aim lights. `[0]` means the scene has none. |
-| Personal light | The per-character tint the game sets, and one override color for all characters. |
+| Personal light | Set a shared tint for everyone or lock a separate tint for each stage position. |
 | Ambient | Read-only. |
 
-`Copy current lighting` copies the lighting in effect right now to the clipboard as JSON: every setting in the sections above (lights, character shading, character lighting, self-shadow, light direction constraint, personal light), using its override where one is on and the game's current value otherwise. Light values are taken from the `(main)` light and the personal light from the first character slot. `Paste lighting` applies such JSON and ticks the override of every setting it contains, so the game can no longer change them. `Unlock all` unticks every override at once and hands all values back to the game.
+Choose one of ten slots beside `Copy current lighting`. Copy saves the listed lights, shared settings and personal lighting by stage position. `Paste lighting` fills unlocked settings and preserves existing locks. It matches by hierarchy and type, then by unique name and type. Ambiguous lights are skipped. Missing lights get substitutes only in ordinary 3D MVs. `Unlock all` restores surviving originals and removes substitutes.
 
 Values are written right before each camera renders, so the game's Timeline cannot overwrite them. If the window shows `Render callback inactive`, the game version changed the hooked method and light overrides may flicker.
+
+# Post-processing and stage visibility
+
+`Copy current effects` saves active and locked rows, including editable profile settings, in a separate bank of ten slots. `Paste effects` locks matching sources and skips locked rows. Locks survive panel closure, MV restarts and song changes. When a source is missing, the card stays available until you release it. The plugin reconnects to matching sources when they return. The plugin recreates missing URP profiles from supported numeric and color settings only in ordinary 3D MVs. Leaving the MV removes temporary replacements and keeps the locks. Native lights and effects remain editable in other modes. Textures, curves, missing legacy profiles, particles, frames and stage objects need their native sources. Check the partial and skipped counts after pasting. Release a pasted row to remove its override.
+
+Both panels label saved slots with the MV stage ID, adding `_0`, `_1` and so on for duplicates. The slots survive scene changes and clear when the game restarts.
+
+`Never hide character on stage` keeps the playing characters active in 3D MVs. Uncheck it to restore the latest activation requested by the game. Shader fades and animation remain under game control.
 
 
 # How to Localize

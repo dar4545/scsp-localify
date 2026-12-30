@@ -26,6 +26,7 @@ il2cpp_array_new_t il2cpp_array_new;
 il2cpp_thread_attach_t il2cpp_thread_attach;
 il2cpp_thread_detach_t il2cpp_thread_detach;
 il2cpp_class_get_field_from_name_t il2cpp_class_get_field_from_name;
+il2cpp_class_get_fields_t il2cpp_class_get_fields;
 il2cpp_class_is_assignable_from_t il2cpp_class_is_assignable_from;
 il2cpp_class_for_each_t il2cpp_class_for_each;
 il2cpp_class_get_nested_types_t il2cpp_class_get_nested_types;
@@ -143,6 +144,7 @@ namespace il2cpp_symbols
 		RESOLVE_IMPORT(il2cpp_thread_attach);
 		RESOLVE_IMPORT(il2cpp_thread_detach);
 		RESOLVE_IMPORT(il2cpp_class_get_field_from_name);
+		RESOLVE_IMPORT(il2cpp_class_get_fields);
 		RESOLVE_IMPORT(il2cpp_class_is_assignable_from);
 		RESOLVE_IMPORT(il2cpp_class_for_each);
 		RESOLVE_IMPORT(il2cpp_class_get_nested_types);

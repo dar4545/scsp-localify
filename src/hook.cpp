@@ -20,6 +20,9 @@
 #include "tools/unsafe.hpp"
 #include "tools/mvDepth.hpp"
 #include "tools/lighting.hpp"
+#include "tools/mvSession.hpp"
+#include "tools/stageVisibility.hpp"
+#include "tools/postProcessing.hpp"
 
 //using namespace std;
 
@@ -2606,7 +2609,11 @@ namespace
 			printf("MainThreadDispatcher Error: %s\n", ex.what());
 		}
 		OverrideAllTransforms();
+		mv_session::Update(lighting::WantsFrame() || post_processing::WantsFrame() || stage_visibility::enabled.load());
+		stage_visibility::Update();
 		lighting::Update();
+		post_processing::BeginFrame();
+		post_processing::UpdateSceneEffects();
 		return HOOK_CAST_CALL(void, MainThreadDispatcher_LateUpdate)(_this, method);
 	}
 
@@ -3298,6 +3305,7 @@ namespace
 		if (transform) {
 			baseCameraTransform = transform;
 			baseCamera = ret;
+			post_processing::SetBaseCamera(ret);
 		}
 
 		return ret;
@@ -4252,6 +4260,8 @@ namespace
 
 		mv_depth::Install();
 		lighting::Install();
+		post_processing::Install();
+		stage_visibility::Install();
 		tools::AddNetworkingHooks();
 
 		LoadReplacementTextures();

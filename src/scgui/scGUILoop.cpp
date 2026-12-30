@@ -5,6 +5,8 @@
 #include "scgui/scGUILoop.hpp"
 #include "scgui/cameraSlots.hpp"
 #include "tools/lighting.hpp"
+#include "tools/postProcessing.hpp"
+#include "tools/stageVisibility.hpp"
 #include <algorithm>
 #include <rapidjson/document.h>
 #include <rapidjson/writer.h>
@@ -718,9 +720,19 @@ namespace SCGUILoop {
 			ImGui::SameLine();
 			HELP_TOOLTIP("(?)", "启用角色身体参数编辑器");
 
-			ImGui::Checkbox("Lighting tools", &lighting::enabled);
+			bool keepVisible = stage_visibility::enabled.load();
+			if (ImGui::Checkbox("Never hide character on stage", &keepVisible))
+				stage_visibility::enabled.store(keepVisible);
+
+			bool lightingEnabled = lighting::enabled;
+			if (ImGui::Checkbox("Lighting tools", &lightingEnabled)) lighting::enabled = lightingEnabled;
 			ImGui::SameLine();
 			HELP_TOOLTIP("(?)", "实时查看并覆盖场景光照（主光、角色自阴影、边缘光等）。\nInspect and override scene lighting live (main light, character self-shadow, rim light...).");
+
+			bool postProcessingEnabled = post_processing::enabled;
+			if (ImGui::Checkbox("Post-processing effects", &postProcessingEnabled)) {
+				post_processing::enabled = postProcessingEnabled;
+			}
 
 			ImGui::Checkbox("Unlock Stories (Dangerous)", &g_unlock_PIdol_and_SChara_events);
 			ImGui::SameLine();
@@ -1166,6 +1178,7 @@ namespace SCGUILoop {
 		if (g_overrie_mv_unit_idols) overrideMvUnitIdolLoop();
 		if (g_override_runway_motion) overrideRunwayMotionLoop();
 		lighting::DrawGui();
+		post_processing::DrawGui();
 	}
 
 
