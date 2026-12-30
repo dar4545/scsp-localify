@@ -1,11 +1,20 @@
 #include <stdinclude.hpp>
 #include "lighting.hpp"
+#include "postProcessing.hpp"
+#include "lightPreset.hpp"
+#include "mvSession.hpp"
+#include "sessionSlots.hpp"
 #include "imgui/imgui.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cfloat>
 #include <cmath>
+#include <map>
 #include <mutex>
+#include <optional>
+#include <set>
+#include <tuple>
 
 // Every value is written where the game consumes it, after Timeline and all
 // LateUpdates have run:
@@ -13,10 +22,9 @@
 //    beginCameraRendering callback, which URP fires before it culls lights.
 //  - URP volume parameters: in the game's renderer feature, which runs after
 //    URP has rebuilt the volume stack for the camera.
-// Nothing is touched until the panel is enabled once, and every overridden
-// value is put back when its checkbox (or the panel) is switched off.
+// Closing Lighting hides its controls. Overrides remain until released.
 namespace lighting {
-bool enabled = false;
+std::atomic<bool> enabled{false};
 
 namespace {
     // ---------------------------------------------------------------- plumbing
@@ -24,7 +32,11 @@ namespace {
     std::atomic<DWORD> mainThread{ 0 };
     std::atomic<bool> ready{ false };
     std::atomic<bool> renderHookLive{ false };
-    std::mutex mtx;  // guards what the GUI thread copies: lightRows, personal, ambient
+    // GUI controls and their render-thread consumers share this lock. Unity may
+    // re-enter a hook on the same main thread while we call a managed setter.
+    std::recursive_mutex panelMutex;
+    std::vector<std::function<void(Il2CppObject*)>> lightCommands;
+    std::string lightingStatus;
 
     bool OnMainThread() { return GetCurrentThreadId() == mainThread.load(); }
 
@@ -150,6 +162,13 @@ namespace {
         }
     }
 
+    struct FieldWrite {
+        void* handle = nullptr;
+        std::array<float, 4> game{};
+        std::array<float, 4> applied{};
+        bool gameOverride = false;
+    };
+
     struct Field {
         const char* name = "";
         FieldInfo* info = nullptr;
@@ -161,8 +180,7 @@ namespace {
         bool on = false;               // GUI thread
         float value[4]{};              // GUI thread
         float game[4]{};               // last value the game itself set
-        float written[4]{};            // main thread: what we last stored
-        bool wrote = false;
+        std::map<Il2CppObject*, FieldWrite> writes;
     };
 
     struct Target {
@@ -207,12 +225,6 @@ namespace {
         return param;
     }
 
-    void* Slot(Field& field, Il2CppObject* object) {
-        if (!field.param) return reinterpret_cast<std::byte*>(object) + field.info->offset;
-        auto param = ParamOf(field, object);
-        return param && field.inner ? reinterpret_cast<std::byte*>(param) + field.inner->offset : nullptr;
-    }
-
     void Load(Kind kind, const void* slot, float* out) {
         if (kind == Kind::Bool) out[0] = *static_cast<const bool*>(slot);
         else if (kind == Kind::Int) out[0] = static_cast<float>(*static_cast<const int*>(slot));
@@ -225,36 +237,67 @@ namespace {
         else memcpy(slot, in, sizeof(float) * Count(kind));
     }
 
-    // The first instance is the reference for "what the game wants"; overrides go to all.
+    // Capture each object's native value separately so release also works after
+    // a scene or volume stack changes. Old managed storage stays rooted until restored.
     void ApplyFields(Target& target, Il2CppObject* const* objects, int count) {
         target.instances = count;
-        if (!count) return;
         bool touched = false;
         for (auto& field : target.fields) {
             if (!field.info) continue;
-            auto first = Slot(field, objects[0]);
-            if (!first || field.kind == Kind::Unknown) continue;
-            float current[4]{};
-            Load(field.kind, first, current);
-            if (!(field.wrote && !memcmp(current, field.written, sizeof current)))
-                memcpy(field.game, current, sizeof current);  // the game changed it since our write
-            const bool on = enabled && field.on;
-            if (!on && !field.wrote) continue;
-            float out[4];
-            memcpy(out, on ? field.value : field.game, sizeof out);
+            auto valueAt = [&](Il2CppObject* storage) {
+                return reinterpret_cast<std::byte*>(storage) + (field.param ? field.inner : field.info)->offset;
+            };
+            auto overrideAt = [&](Il2CppObject* storage) -> bool* {
+                return field.param && field.innerState
+                    ? reinterpret_cast<bool*>(reinterpret_cast<std::byte*>(storage) + field.innerState->offset) : nullptr;
+            };
+            std::set<Il2CppObject*> kept;
             for (int i = 0; i < count; ++i) {
-                auto slot = Slot(field, objects[i]);
-                if (!slot) continue;
-                Store(field.kind, slot, out);
-                // Marking it overridden makes URP reset it by itself once we stop writing,
-                // which also covers a restore value that has gone stale.
-                if (field.param && field.innerState)
-                    *reinterpret_cast<bool*>(reinterpret_cast<std::byte*>(ParamOf(field, objects[i])) + field.innerState->offset) = true;
+                auto storage = field.param ? ParamOf(field, objects[i]) : objects[i];
+                if (!storage || field.kind == Kind::Unknown || (field.param && !field.inner)) continue;
+                auto value = valueAt(storage);
+                auto flag = overrideAt(storage);
+                std::array<float, 4> current{};
+                Load(field.kind, value, current.data());
+                if (field.on) {
+                    auto [entry, created] = field.writes.try_emplace(storage);
+                    auto& write = entry->second;
+                    if (created) write.handle = il2cpp_gchandle_new(storage, false);
+                    if (!write.handle) { field.writes.erase(entry); continue; }
+                    if (created || current != write.applied || (flag && !*flag)) {
+                        write.game = current;
+                        write.gameOverride = flag && *flag;
+                    }
+                    if (!i) std::copy(write.game.begin(), write.game.end(), field.game);
+                    Store(field.kind, value, field.value);
+                    if (flag) *flag = true;
+                    Load(field.kind, value, write.applied.data());
+                    kept.insert(storage);
+                    touched = true;
+                }
+                else if (!i) std::copy(current.begin(), current.end(), field.game);
             }
-            memset(field.written, 0, sizeof field.written);
-            Load(field.kind, first, field.written);
-            field.wrote = on;
-            touched = true;
+            for (auto it = field.writes.begin(); it != field.writes.end();) {
+                if (kept.contains(it->first)) { ++it; continue; }
+                const auto& write = it->second;
+                auto storage = static_cast<Il2CppObject*>(il2cpp_gchandle_get_target(write.handle));
+                if (storage) {
+                    auto value = valueAt(storage);
+                    auto flag = overrideAt(storage);
+                    std::array<float, 4> current{};
+                    Load(field.kind, value, current.data());
+                    if (current == write.applied && (!flag || *flag)) {
+                        Store(field.kind, value, write.game.data());
+                        if (flag) *flag = write.gameOverride;
+                        if (target.after && !field.param) {
+                            if (count && std::find(objects, objects + count, storage) != objects + count) touched = true;
+                            else if (Alive(storage)) target.after(storage);
+                        }
+                    }
+                }
+                il2cpp_gchandle_free(write.handle);
+                it = field.writes.erase(it);
+            }
         }
         if (touched && target.after)
             for (int i = 0; i < count; ++i) target.after(objects[i]);
@@ -287,157 +330,7 @@ namespace {
         }
     }
 
-    struct LightState {
-        Il2CppObject* light = nullptr;
-        Il2CppObject* transform = nullptr;
-        std::string name;
-        int type = -1;
-        Prop<Color_t> color;
-        Prop<float> intensity;
-        Prop<Quaternion_t> rotation;
-    };
-
-    struct LightRow {
-        std::string name;
-        int type = -1;
-        bool enabled = false, matched = false, main = false;
-        Color_t color{};
-        float intensity = 0;
-        Vector3_t euler{};
-    };
-
-    struct Ambient {
-        int mode = -1;
-        Color_t sky{}, equator{}, ground{};
-        float intensity = 0;
-        std::string sun = "(none)";
-    };
-
-    struct LightOverride {  // GUI thread writes, main thread reads
-        char filter[64]{};
-        bool colorOn = false;
-        float color[3]{ 1, 1, 1 };
-        bool intensityOn = false;
-        float intensity = 1;
-        bool intensityRatioOn = false;
-        float intensityRatio = 1;
-        bool directionOn = false;
-        float yaw = 0, pitch = 30;
-        bool relative = true;
-    } lightOverride;
-
-    constexpr int Directional = 1;  // UnityEngine.LightType.Directional, read from this build's metadata
-    Scan lightScan, characterLightingScan, constraintScan;
-    std::vector<LightState> lights;  // main thread
-    std::vector<LightRow> lightRows; // mtx
-    Ambient ambient;                 // mtx
-
-    Quaternion_t Mul(const Quaternion_t& a, const Quaternion_t& b) {
-        return {
-            a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-            a.w * b.y + a.y * b.w + a.z * b.x - a.x * b.z,
-            a.w * b.z + a.z * b.w + a.x * b.y - a.y * b.x,
-            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-        };
-    }
-
-    // Same as Unity's Quaternion.Euler(pitch, yaw, 0).
-    Quaternion_t FromYawPitch(float yawDegrees, float pitchDegrees) {
-        const float halfRadians = 3.14159265f / 360.0f;
-        const float sy = sinf(yawDegrees * halfRadians), cy = cosf(yawDegrees * halfRadians);
-        const float sx = sinf(pitchDegrees * halfRadians), cx = cosf(pitchDegrees * halfRadians);
-        return { cy * sx, sy * cx, -sy * sx, cy * cx };
-    }
-
-    bool CameraRotation(Il2CppObject* camera, Quaternion_t& out) {
-        if (!camera || camera->klass != cameraClass) camera = Call(cameraGetMain, nullptr);
-        if (!Alive(camera)) return false;
-        auto transform = Call(getTransform, camera);
-        return transform && Get(getRotation, transform, out);
-    }
-
-    void RescanLights() {
-        lightScan.Rescan();
-        lightScan.Refresh();
-        std::vector<LightState> next;
-        for (auto object : lightScan.alive) {
-            auto known = std::find_if(lights.begin(), lights.end(), [&](const LightState& state) { return state.light == object; });
-            if (known != lights.end()) { next.push_back(*known); continue; }
-            LightState state;
-            state.light = object;
-            state.transform = Call(getTransform, object);
-            state.name = NameOf(object);
-            Get(getType, object, state.type);
-            if (state.transform) next.push_back(std::move(state));
-        }
-        lights = std::move(next);
-    }
-
-    bool Matches(const LightState& state) {
-        return state.type == Directional && (!lightOverride.filter[0] || state.name.find(lightOverride.filter) != std::string::npos);
-    }
-
-    void ApplyLights(Il2CppObject* camera) {
-        auto rotation = FromYawPitch(lightOverride.yaw, lightOverride.pitch);
-        bool rotationKnown = true;
-        if (lightOverride.directionOn && lightOverride.relative) {
-            Quaternion_t cameraRotation{};
-            rotationKnown = CameraRotation(camera, cameraRotation);
-            if (rotationKnown) rotation = Mul(cameraRotation, rotation);
-        }
-        for (auto& state : lights) {
-            if (!Alive(state.light)) continue;
-            const bool match = enabled && Matches(state);
-            const Color_t color{ lightOverride.color[0], lightOverride.color[1], lightOverride.color[2], state.color.game.a };
-            Drive(state.color, getColor, setColor, state.light, match && lightOverride.colorOn,
-                [&](const Color_t&) { return color; });
-            Drive(state.intensity, getIntensity, setIntensity, state.light,
-                match && (lightOverride.intensityOn || lightOverride.intensityRatioOn),
-                [](float original) { return lightOverride.intensityRatioOn ? original * lightOverride.intensityRatio : lightOverride.intensity; });
-            // Without a camera to be relative to, leave the previous frame's rotation alone.
-            const bool direct = match && lightOverride.directionOn;
-            if (!direct || rotationKnown) Drive(state.rotation, getRotation, setRotation, state.transform, direct,
-                [&](const Quaternion_t&) { return rotation; });
-        }
-    }
-
-    void ReadOut() {
-        std::vector<LightRow> rows;
-        auto sun = Call(rsSun, nullptr);
-        int main = -1;
-        float brightest = 0;
-        for (auto& state : lights) {
-            if (!Alive(state.light)) continue;
-            LightRow row;
-            row.name = state.name;
-            row.type = state.type;
-            row.matched = Matches(state);
-            Get(getEnabled, state.light, row.enabled);
-            // While overridden, show what the game asked for, not our own value.
-            if (state.color.wrote) row.color = state.color.game; else Get(getColor, state.light, row.color);
-            if (state.intensity.wrote) row.intensity = state.intensity.game; else Get(getIntensity, state.light, row.intensity);
-            Get(getEuler, state.transform, row.euler);
-            // URP: RenderSettings.sun if it is a directional light, else the most intense one.
-            if (row.type == Directional && row.enabled) {
-                if (state.light == sun) { main = static_cast<int>(rows.size()); brightest = FLT_MAX; }
-                else if (row.intensity > brightest) { main = static_cast<int>(rows.size()); brightest = row.intensity; }
-            }
-            rows.push_back(std::move(row));
-        }
-        if (main >= 0) rows[main].main = true;
-
-        Ambient next;
-        Get(rsMode, nullptr, next.mode);
-        Get(rsSky, nullptr, next.sky);
-        Get(rsEquator, nullptr, next.equator);
-        Get(rsGround, nullptr, next.ground);
-        Get(rsIntensity, nullptr, next.intensity);
-        if (Alive(sun)) next.sun = NameOf(sun);
-
-        std::lock_guard lock(mtx);
-        lightRows = std::move(rows);
-        ambient = std::move(next);
-    }
+#include "lightingRuntime.inl"
 
     // --------------------------------------------------------- material shade
     // Face and body share one shader. Its per-material float _ShadeOn decides whether the
@@ -492,7 +385,7 @@ namespace {
                     if (value != 0 && value != ShadeMarker) continue;  // already on by the game's choice
                     const bool face = group->second == 1;
                     ++(face ? faces : hairs);
-                    const bool want = enabled && (face ? shadeOverride.face : shadeOverride.hair);
+                    const bool want = face ? shadeOverride.face : shadeOverride.hair;
                     if (want == (value == ShadeMarker)) continue;
                     float next = want ? ShadeMarker : 0.0f;
                     void* set[2]{ &shadeOnId, &next };
@@ -504,38 +397,67 @@ namespace {
         shadeHairCount = hairs;
     }
 
-    bool sceneDirty = false;
+    uint64_t gameUpdate = 0;  // main thread, shared by all cameras rendered this frame
+    bool HasFieldEdits(const Target& target) {
+        return std::ranges::any_of(target.fields, [](const Field& field) { return field.on; });
+    }
 
     void ApplyScene(Il2CppObject* camera) {
-        if (enabled) sceneDirty = true;
-        else if (!sceneDirty) return;  // nothing of ours left in the scene
+        std::lock_guard lock(panelMutex);
+        const bool panelEnabled = enabled;
+        const bool hasReservations = !reservedLights.empty();
+        const bool watching = panelEnabled || hasReservations || HasLightEdit(pinnedDirectional) ||
+            shadeOverride.face || shadeOverride.hair || HasFieldEdits(characterLighting) || HasFieldEdits(lightConstraint);
 
         static ULONGLONG lastScan = 0, lastReadOut = 0;
-        static bool lastFace = false, lastHair = false;
+        static uint64_t lastLightUpdate = 0, lastGeneration = 0;
+        static bool lastFace = false, lastHair = false, wasWatching = false, wasOpen = false;
         const auto now = GetTickCount64();
-        const bool scan = enabled && now - lastScan >= 1000;
+        const auto generation = mv_session::Generation();
+        const bool newLightUpdate = lastLightUpdate != gameUpdate;
+        const bool scan = watching && (!wasWatching || (panelEnabled && !wasOpen) ||
+            (newLightUpdate && (generation != lastGeneration || now - lastScan >= 1000)));
         if (scan) {
             lastScan = now;
-            RescanLights();
+            lastGeneration = generation;
             characterLightingScan.Rescan();
             constraintScan.Rescan();
         }
-        // New characters are picked up by the scan; a toggle or the restore pass acts at once.
-        if (scan || !enabled || shadeOverride.face != lastFace || shadeOverride.hair != lastHair) {
-            lastFace = shadeOverride.face;
-            lastHair = shadeOverride.hair;
-            ApplyShade();
+        if (scan || (hasReservations && newLightUpdate)) {
+            lastLightUpdate = gameUpdate;
+            if (scan) {
+                if (!RescanLights() && hasReservations && !mv_session::CanCreateReplacements())
+                    MaintainReservations(false);
+            }
+            else RefreshReservedLights();
         }
-        ApplyLights(camera);
-        characterLightingScan.Refresh();
-        ApplyFields(characterLighting, characterLightingScan.alive.data(), static_cast<int>(characterLightingScan.alive.size()));
-        constraintScan.Refresh();
-        ApplyFields(lightConstraint, constraintScan.alive.data(), static_cast<int>(constraintScan.alive.size()));
-        if (enabled && now - lastReadOut >= 250) {
+
+        if (watching || wasWatching) {
+            if (scan || shadeOverride.face != lastFace || shadeOverride.hair != lastHair) {
+                lastFace = shadeOverride.face;
+                lastHair = shadeOverride.hair;
+                ApplyShade();
+            }
+            ApplyLights(camera);
+            characterLightingScan.Refresh();
+            ApplyFields(characterLighting, characterLightingScan.alive.data(), static_cast<int>(characterLightingScan.alive.size()));
+            constraintScan.Refresh();
+            ApplyFields(lightConstraint, constraintScan.alive.data(), static_cast<int>(constraintScan.alive.size()));
+        }
+
+        const bool hadCommands = !lightCommands.empty();
+        if (hadCommands) {
+            auto commands = std::move(lightCommands);
+            lightCommands.clear();
+            for (auto& command : commands) command(camera);
+        }
+        if (hadCommands) ApplyLights(camera);
+        if (panelEnabled && (hadCommands || now - lastReadOut >= 250)) {
             lastReadOut = now;
             ReadOut();
         }
-        if (!enabled) sceneDirty = false;  // this pass restored everything
+        wasWatching = watching;
+        wasOpen = panelEnabled;
     }
 
     // ------------------------------------------------------------------- hooks
@@ -557,19 +479,21 @@ namespace {
     void (*addRenderPassesOriginal)(void*, void*, void*, void*) = nullptr;
 
     void ApplyFeature(Il2CppObject* feature) {
-        if (enabled) featureDirty = true;
-        else if (!featureDirty) return;
+        std::lock_guard lock(panelMutex);
+        const bool watching = enabled || HasFieldEdits(shadowSettings) || HasFieldEdits(shadowVolume);
+        if (!watching && !featureDirty) return;
 
+        Il2CppObject* settings = nullptr;
         if (shadowSettingField && feature && feature->klass == renderFeatureClass) {
-            auto settings = *reinterpret_cast<Il2CppObject**>(reinterpret_cast<std::byte*>(feature) + shadowSettingField->offset);
-            ApplyFields(shadowSettings, &settings, settings ? 1 : 0);
+            settings = *reinterpret_cast<Il2CppObject**>(reinterpret_cast<std::byte*>(feature) + shadowSettingField->offset);
         }
+        ApplyFields(shadowSettings, &settings, settings ? 1 : 0);
         auto manager = Call(vmInstance, nullptr);
         auto stack = manager ? Call(vmStack, manager) : nullptr;
         void* args[1]{ shadowVolumeType };
         auto component = stack && shadowVolumeType ? Call(stackComponent, stack, args) : nullptr;
         ApplyFields(shadowVolume, &component, component ? 1 : 0);
-        if (!enabled) featureDirty = false;
+        featureDirty = watching;
     }
 
     // PrismRenderFeature.AddRenderPasses(renderer, ref renderingData)
@@ -586,42 +510,71 @@ namespace {
         float color[4]{ 1, 1, 1, 1 };
     } personalOverride;
 
-    std::map<int, Color_t> personal;  // mtx; the game's own colour per character slot
+    // These maps share panelMutex with the GUI. Shader indices are only shown
+    // as editable positions when the session confirms their cast binding.
+    std::map<int, Color_t> personal;
+    std::map<int, Color_t> personalApplied;
+    std::map<int, int> personalPositions;
+    std::map<int, PersonalOverride> personalOverrides;  // one-based formation position
+    uint64_t personalGeneration = 0;
+    bool personalNeedsRefresh = false;
     MethodInfo* personalMethod = nullptr;
     void (*personalOriginal)(int, Color_t, void*) = nullptr;
 
-    Color_t PersonalColor() {
-        return { personalOverride.color[0], personalOverride.color[1], personalOverride.color[2], personalOverride.color[3] };
+    void RefreshPersonalPositions() {
+        const auto generation = mv_session::CastGeneration();
+        if (generation == personalGeneration) return;
+        personalGeneration = generation;
+        personalPositions = mv_session::PersonalLightPositions();
+        personalNeedsRefresh = true;
+    }
+
+    const PersonalOverride* PersonalEdit(int index) {
+        if (auto position = personalPositions.find(index); position != personalPositions.end()) {
+            if (auto it = personalOverrides.find(position->second); it != personalOverrides.end() && it->second.on)
+                return &it->second;
+        }
+        return personalOverride.on ? &personalOverride : nullptr;
+    }
+
+    Color_t PersonalColor(const PersonalOverride& edit) {
+        return {edit.color[0], edit.color[1], edit.color[2], edit.color[3]};
     }
 
     // static CharacterShaderManager.SetPersonalLight(int index, Color color)
     void SetPersonalLight(int index, Color_t color, void* method) {
         if (ready && OnMainThread()) {
-            {
-                std::lock_guard lock(mtx);
-                personal[index] = color;
+            std::lock_guard panelLock(panelMutex);
+            RefreshPersonalPositions();
+            personal[index] = color;
+            if (const auto* edit = PersonalEdit(index)) {
+                color = PersonalColor(*edit);
+                personalApplied[index] = color;
             }
-            if (enabled && personalOverride.on) color = PersonalColor();
+            else personalApplied.erase(index);
         }
         personalOriginal(index, color, method);
     }
 
     // The game may only set a slot when its value changes, so push toggles ourselves.
     void PushPersonal() {
+        std::lock_guard panelLock(panelMutex);
         if (!personalOriginal) return;
-        static bool lastOn = false;
-        static Color_t lastColor{};
-        const bool on = enabled && personalOverride.on;
-        const auto color = PersonalColor();
-        if (on == lastOn && (!on || !memcmp(&color, &lastColor, sizeof color))) return;
-        lastOn = on;
-        lastColor = color;
-        std::vector<std::pair<int, Color_t>> slots;
-        {
-            std::lock_guard lock(mtx);
-            slots.assign(personal.begin(), personal.end());
+        RefreshPersonalPositions();
+        for (const auto& [index, game] : personal) {
+            auto last = personalApplied.find(index);
+            if (const auto* edit = PersonalEdit(index)) {
+                const auto color = PersonalColor(*edit);
+                if (!personalNeedsRefresh && last != personalApplied.end() && !memcmp(&color, &last->second, sizeof color)) continue;
+                personalApplied[index] = color;
+                personalOriginal(index, color, personalMethod);
+            }
+            else if (last != personalApplied.end()) {
+                personalApplied.erase(last);
+                personalOriginal(index, game, personalMethod);
+            }
         }
-        for (auto& [index, game] : slots) personalOriginal(index, on ? color : game, personalMethod);
+        personalNeedsRefresh = false;
     }
 
     template <class T> bool Hook(const char* label, MethodInfo* method, T detour, T& original) {
@@ -787,146 +740,159 @@ namespace {
         ImGui::PopID();
     }
 
-    // ------------------------------------------------------------ copy / paste
-    using Json = rapidjson::Value;
-    using Allocator = rapidjson::Document::AllocatorType;
+    // ------------------------------------------------------------- session slots
+    Target* const lightingTargets[]{ &characterLighting, &shadowVolume, &shadowSettings, &lightConstraint };
 
-    struct NamedTarget { const char* key; Target* target; };
-    const NamedTarget namedTargets[]{
-        { "characterLighting", &characterLighting }, { "shadowVolume", &shadowVolume },
-        { "shadowSettings", &shadowSettings }, { "lightConstraint", &lightConstraint } };
+    struct LightingSnapshot {
+        std::vector<LightRecord> lights;
+        LightEdit directional;
+        std::string filter;
+        ShadeOverride shading;
+        // Fields are bound once at startup and remain at stable addresses.
+        std::vector<std::pair<Field*, std::array<float, 4>>> fields;
+        PersonalOverride personal;
+        std::map<int, PersonalOverride> personalByPosition;
+    };
+    SessionSlots<LightingSnapshot> lightingSlots;
 
-    Json Numbers(const float* v, int count, Allocator& a) {
-        Json array(rapidjson::kArrayType);
-        for (int i = 0; i < count; ++i) array.PushBack(std::isfinite(v[i]) ? v[i] : 0.0f, a);  // JSON has no NaN/Inf
-        return array;
-    }
+    LightingSnapshot CopyLighting() {
+        LightingSnapshot preset;
+        preset.lights = lightRows;
+        for (auto& row : preset.lights) {
+            row.enabled = row.enabled && row.hierarchyActive;
+            auto& edit = row.edit;
+            if (SharesDirectionalSettings(row.key, row.reserved))
+                FillUnlockedLightFields(edit, pinnedDirectional);
+            row.color = edit.colorOn ? edit.color : row.color;
+            edit.color = row.color;
+            edit.colorOn = true;
+            if (edit.mode == LightIntensityMode::Fixed) row.intensity = edit.intensity;
+            edit.intensity = row.intensity;
+            if (edit.mode == LightIntensityMode::Game && !edit.limits.enabled()) edit.mode = LightIntensityMode::Fixed;
 
-    float Wrap180(float degrees) { return degrees > 180.0f ? degrees - 360.0f : degrees; }
-
-    // What is in effect this frame: the override where one is on, else the game's own value.
-    // ponytail: the panel has one light override and one personal colour, so an unlocked scene
-    // is captured from its main light and its first character slot; go per light / per slot
-    // if scenes with differing ones need to round-trip exactly.
-    std::string CopyLighting(const std::vector<LightRow>& rows, const std::map<int, Color_t>& slots) {
-        rapidjson::Document doc(rapidjson::kObjectType);
-        auto& a = doc.GetAllocator();
-        doc.AddMember("scspLighting", 1, a);
-
-        auto main = std::find_if(rows.begin(), rows.end(), [](const LightRow& row) { return row.main; });
-        const bool hasMain = main != rows.end();
-        Json lightsJson(rapidjson::kObjectType);
-        lightsJson.AddMember("filter", Json(lightOverride.filter, a), a);
-        if (lightOverride.colorOn) lightsJson.AddMember("color", Numbers(lightOverride.color, 3, a), a);
-        else if (hasMain) lightsJson.AddMember("color", Numbers(&main->color.r, 3, a), a);
-        if (lightOverride.intensityRatioOn) lightsJson.AddMember("intensityRatio", Numbers(&lightOverride.intensityRatio, 1, a), a);
-        else if (lightOverride.intensityOn) lightsJson.AddMember("intensity", Numbers(&lightOverride.intensity, 1, a), a);
-        else if (hasMain) lightsJson.AddMember("intensity", Numbers(&main->intensity, 1, a), a);
-        if (lightOverride.directionOn || hasMain) {
-            // A light's world rotation is Euler(pitch, yaw, roll); roll does not matter for a directional light.
-            const float yawPitch[2]{ lightOverride.directionOn ? lightOverride.yaw : Wrap180(main->euler.y),
-                lightOverride.directionOn ? lightOverride.pitch : Wrap180(main->euler.x) };
-            lightsJson.AddMember("yawPitch", Numbers(yawPitch, 2, a), a);
-            lightsJson.AddMember("followCamera", lightOverride.directionOn && lightOverride.relative, a);
-        }
-        doc.AddMember("lights", lightsJson, a);
-
-        Json shading(rapidjson::kObjectType);
-        shading.AddMember("face", shadeOverride.face, a);
-        shading.AddMember("hair", shadeOverride.hair, a);
-        doc.AddMember("shading", shading, a);
-
-        for (auto& named : namedTargets) {
-            Json fields(rapidjson::kObjectType);
-            for (auto& field : named.target->fields) {
-                if (field.kind == Kind::Unknown || !(field.on || named.target->instances)) continue;
-                fields.AddMember(rapidjson::StringRef(field.name), Numbers(field.on ? field.value : field.game, Count(field.kind), a), a);
+            row.position = edit.positionOn ? edit.position : row.position;
+            edit.position = row.position;
+            if (edit.directionOn) row.euler = {edit.pitch, edit.yaw, edit.roll};
+            else {
+                edit.pitch = row.euler.x;
+                edit.yaw = row.euler.y;
+                edit.roll = row.euler.z;
+                edit.relative = false;
             }
-            doc.AddMember(rapidjson::StringRef(named.key), fields, a);
+            row.range = edit.rangeOn ? edit.range : row.range;
+            edit.range = row.range;
+            row.innerAngle = edit.coneOn ? edit.innerAngle : row.innerAngle;
+            row.outerAngle = edit.coneOn ? edit.outerAngle : row.outerAngle;
+            edit.innerAngle = row.innerAngle;
+            edit.outerAngle = row.outerAngle;
+            edit.directionOn = row.key.type == 0 || row.key.type == Directional;
+            edit.positionOn = edit.rangeOn = row.key.type == 0 || row.key.type == 2;
+            edit.coneOn = row.key.type == 0;
         }
 
-        if (personalOverride.on) doc.AddMember("personalLight", Numbers(personalOverride.color, 4, a), a);
-        else if (!slots.empty()) doc.AddMember("personalLight", Numbers(&slots.begin()->second.r, 4, a), a);
-
-        rapidjson::StringBuffer buffer;
-        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-        doc.Accept(writer);
-        return buffer.GetString();
-    }
-
-    const Json* Member(const Json& parent, const char* name, rapidjson::Type type) {
-        auto member = parent.FindMember(name);
-        return member != parent.MemberEnd() && member->value.GetType() == type ? &member->value : nullptr;
-    }
-
-    bool Floats(const Json& parent, const char* name, float* out, int count) {
-        auto array = Member(parent, name, rapidjson::kArrayType);
-        if (!array || static_cast<int>(array->Size()) < count) return false;
-        for (int i = 0; i < count; ++i) if (!(*array)[i].IsNumber()) return false;
-        for (int i = 0; i < count; ++i) out[i] = (*array)[i].GetFloat();
-        return true;
-    }
-
-    // Locks every setting found in the text; returns how many, or -1 if it is not ours.
-    int PasteLighting(const std::string& text) {
-        rapidjson::Document doc;
-        doc.Parse(text.c_str());
-        if (doc.HasParseError() || !doc.IsObject() || !doc.HasMember("scspLighting")) return -1;
-        int locked = 0;
-
-        if (auto lightsJson = Member(doc, "lights", rapidjson::kObjectType)) {
-            if (auto filter = Member(*lightsJson, "filter", rapidjson::kStringType))
-                strncpy_s(lightOverride.filter, filter->GetString(), _TRUNCATE);
-            if (Floats(*lightsJson, "color", lightOverride.color, 3)) { lightOverride.colorOn = true; ++locked; }
-            float ratio;
-            if (Floats(*lightsJson, "intensityRatio", &ratio, 1) && ratio >= 0 && ratio <= 1) {
-                lightOverride.intensityRatio = ratio;
-                lightOverride.intensityRatioOn = true;
-                lightOverride.intensityOn = false;
-                ++locked;
-            }
-            else if (Floats(*lightsJson, "intensity", &lightOverride.intensity, 1)) {
-                lightOverride.intensityOn = true;
-                lightOverride.intensityRatioOn = false;
-                ++locked;
-            }
-            float yawPitch[2];
-            if (Floats(*lightsJson, "yawPitch", yawPitch, 2)) {
-                auto follow = lightsJson->FindMember("followCamera");
-                lightOverride.relative = follow != lightsJson->MemberEnd() && follow->value.IsBool() && follow->value.GetBool();
-                lightOverride.yaw = yawPitch[0];
-                lightOverride.pitch = yawPitch[1];
-                lightOverride.directionOn = true;
-                ++locked;
+        preset.directional = pinnedDirectional;
+        preset.filter = directionalFilter;
+        preset.shading = shadeOverride;
+        for (auto target : lightingTargets) {
+            for (auto& field : target->fields) {
+                if (field.kind == Kind::Unknown || !(field.on || target->instances)) continue;
+                std::array<float, 4> value;
+                std::copy_n(field.on ? field.value : field.game, value.size(), value.begin());
+                preset.fields.emplace_back(&field, value);
             }
         }
-        if (auto shading = Member(doc, "shading", rapidjson::kObjectType)) {
-            auto face = shading->FindMember("face"), hair = shading->FindMember("hair");
-            if (face != shading->MemberEnd() && face->value.IsBool()) { shadeOverride.face = face->value.GetBool(); ++locked; }
-            if (hair != shading->MemberEnd() && hair->value.IsBool()) { shadeOverride.hair = hair->value.GetBool(); ++locked; }
-        }
-        for (auto& named : namedTargets) {
-            auto fields = Member(doc, named.key, rapidjson::kObjectType);
-            if (!fields) continue;
-            for (auto& field : named.target->fields) {
-                float value[4]{};
-                if (field.kind == Kind::Unknown || !Floats(*fields, field.name, value, Count(field.kind))) continue;
-                memcpy(field.value, value, sizeof field.value);
-                field.on = true;
-                ++locked;
+
+        RefreshPersonalPositions();
+        preset.personal = personalOverride;
+        for (const auto& [position, edit] : personalOverrides)
+            if (edit.on) preset.personalByPosition.emplace(position, edit);
+        for (const auto& [shaderIndex, position] : personalPositions) {
+            if (auto edit = PersonalEdit(shaderIndex)) preset.personalByPosition.emplace(position, *edit);
+            else if (auto sampled = personal.find(shaderIndex); sampled != personal.end()) {
+                const auto color = sampled->second;
+                preset.personalByPosition.emplace(position, PersonalOverride{true, {color.r, color.g, color.b, color.a}});
             }
         }
-        if (Floats(doc, "personalLight", personalOverride.color, 4)) { personalOverride.on = true; ++locked; }
-        return locked;
+        return preset;
     }
+
+    void PasteLighting(const LightingSnapshot& preset) {
+        bool accepted;
+        lightingStatus = PasteLights(preset.lights, &accepted);
+        if (!accepted) return;
+
+        if (!HasLightEdit(pinnedDirectional) && HasLightEdit(preset.directional)) {
+            pinnedDirectional = preset.directional;
+            directionalFilter = preset.filter;
+            pinnedToReservations = true;
+        }
+        else if (pinnedToReservations && directionalFilter == preset.filter)
+            FillUnlockedLightFields(pinnedDirectional, preset.directional);
+        shadeOverride.face |= preset.shading.face;
+        shadeOverride.hair |= preset.shading.hair;
+        for (const auto& [field, value] : preset.fields) {
+            if (field->on) continue;
+            std::copy(value.begin(), value.end(), field->value);
+            field->on = true;
+        }
+        if (!personalOverride.on) {
+            personalOverride = preset.personal;
+            for (const auto& [position, edit] : preset.personalByPosition) {
+                auto& current = personalOverrides[position];
+                if (!current.on) current = edit;
+            }
+        }
+    }
+
+    void DrawLightingSlots() {
+        DrawSessionSlotsNote();
+        if (ImGui::Button("Copy current lighting")) {
+            lightingStatus = "Capturing lighting...";
+            lightCommands.emplace_back([slot = lightingSlots.Selected()](Il2CppObject* camera) {
+                if (!RescanLights()) { lightingStatus = "Could not scan the current lights."; return; }
+                ApplyLights(camera);
+                ReadOut();
+                lightingSlots.Save(slot, CopyLighting());
+                lightingStatus = "Saved to slot " + std::to_string(slot + 1) + ".";
+            });
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Saves the listed lights and lighting settings for this game session.");
+        ImGui::SameLine();
+        lightingSlots.DrawSelector("##lighting-slots");
+        ImGui::SameLine();
+        const auto preset = lightingSlots.Current();
+        ImGui::BeginDisabled(!preset);
+        if (ImGui::Button("Paste lighting") && preset) {
+            lightingStatus = "Applying lighting...";
+            lightCommands.emplace_back([snapshot = *preset](Il2CppObject*) { PasteLighting(snapshot); });
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fills unlocked settings and keeps existing locks. Missing lights use temporary replacements.");
+    }
+
+    void QueueLightEdit(int id, const LightEdit& edit) {
+        for (auto& row : lightRows) {
+            if (row.id != id) continue;
+            lightCommands.emplace_back([row, edit](Il2CppObject*) { EditLight(row, edit); });
+            row.edit = edit;
+            break;
+        }
+    }
+
+#include "lightEditorGui.inl"
 
     void UnlockAll() {
-        lightOverride.intensityRatioOn = false;
-        lightOverride.colorOn = lightOverride.intensityOn = lightOverride.directionOn = false;
+        pinnedToReservations = false;
+        pinnedDirectional.colorOn = false;
+        pinnedDirectional.mode = LightIntensityMode::Game;
+        pinnedDirectional.limits = {};
+        pinnedDirectional.directionOn = false;
+        ClearLights();
         shadeOverride.face = shadeOverride.hair = false;
-        for (auto& named : namedTargets)
-            for (auto& field : named.target->fields) field.on = false;
+        for (auto target : lightingTargets)
+            for (auto& field : target->fields) field.on = false;
         personalOverride.on = false;
+        personalOverrides.clear();
     }
 }
 
@@ -945,8 +911,18 @@ void Install() {
     Hook("personal light", personalKnown ? personalMethod : nullptr, SetPersonalLight, personalOriginal);
 }
 
+bool WantsFrame() {
+    if (enabled) return true;
+    std::lock_guard lock(panelMutex);
+    return !lightCommands.empty() || !reservedLights.empty() || HasLightEdit(pinnedDirectional) ||
+        shadeOverride.face || shadeOverride.hair || std::ranges::any_of(lightingTargets,
+            [](const Target* target) { return HasFieldEdits(*target); }) ||
+        personalOverride.on || std::ranges::any_of(personalOverrides, [](const auto& item) { return item.second.on; });
+}
+
 void Update() {
     mainThread.store(GetCurrentThreadId());
+    ++gameUpdate;
     if (!ready) {
         if (!enabled) return;
         Resolve();
@@ -968,109 +944,29 @@ void Update() {
 void DrawGui() {
     if (!enabled) return;
     if (!ImGui::Begin("Lighting")) { ImGui::End(); return; }
+    mv_session::DrawContext();
     if (!ready) {
         ImGui::Text("Waiting for the game...");
         ImGui::End();
         return;
     }
 
-    std::vector<LightRow> rows;
-    Ambient amb;
-    std::map<int, Color_t> slots;
-    {
-        std::lock_guard lock(mtx);
-        rows = lightRows;
-        amb = ambient;
-        slots = personal;
-    }
-
-    static std::string status;
-    if (ImGui::Button("Copy current lighting")) {
-        auto text = CopyLighting(rows, slots);
-        status = WriteClipboard(text) ? "Copied." : "Failed to write clipboard.";
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip(
-        "Copies the lighting in effect right now as JSON: each setting's override where one is on,\n"
-        "else the game's current value. Lights are taken from the (main) light and the personal\n"
-        "light from the first slot. Ambient is read-only and not included.");
-    ImGui::SameLine();
-    if (ImGui::Button("Paste lighting")) {
-        std::string text;
-        const int locked = ReadClipboard(&text) ? PasteLighting(text) : -1;
-        status = locked < 0 ? "Clipboard has no lighting settings." : "Pasted and locked " + std::to_string(locked) + " settings.";
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip(
-        "Applies copied lighting and ticks the override of every setting it contains,\n"
-        "so the game cannot change them until they are unlocked.");
+    std::lock_guard panelLock(panelMutex);
+    DrawLightingSlots();
     ImGui::SameLine();
     if (ImGui::Button("Unlock all")) {
-        UnlockAll();
-        status = "All overrides off.";
+        lightCommands.emplace_back([](Il2CppObject*) {
+            UnlockAll();
+            lightingStatus = "Released overrides and removed temporary lights.";
+        });
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unticks every override; the game's own values take over again.");
-    if (!status.empty()) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", status.c_str());
-    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clears all overrides and reservations, restores game lights, and removes lights created by Paste.");
+    if (!lightingStatus.empty()) ImGui::TextWrapped("%s", lightingStatus.c_str());
     if (!renderHookLive)
         ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "Render callback inactive: light overrides may be overwritten by the game.");
     if (!addRenderPassesOriginal) ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "Self-shadow overrides unavailable in this game version.");
 
-    if (ImGui::CollapsingHeader("Lights", ImGuiTreeNodeFlags_DefaultOpen)) {
-        if (ImGui::BeginTable("lights", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Name");
-            ImGui::TableSetupColumn("Type");
-            ImGui::TableSetupColumn("Color");
-            ImGui::TableSetupColumn("Intensity");
-            ImGui::TableSetupColumn("Rotation");
-            ImGui::TableHeadersRow();
-            for (size_t i = 0; i < rows.size(); ++i) {
-                auto& row = rows[i];
-                ImGui::PushID(static_cast<int>(i));
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::Text("%s%s%s", row.matched ? "* " : "", row.name.c_str(), row.enabled ? "" : " (off)");
-                ImGui::TableNextColumn();
-                ImGui::Text("%s%s", LightTypeName(row.type), row.main ? " (main)" : "");
-                ImGui::TableNextColumn();
-                ImGui::ColorButton("##color", ImVec4(row.color.r, row.color.g, row.color.b, 1), ImGuiColorEditFlags_NoTooltip, ImVec2(14, 14));
-                ImGui::SameLine();
-                ImGui::Text("%.2f %.2f %.2f", row.color.r, row.color.g, row.color.b);
-                ImGui::TableNextColumn();
-                ImGui::Text("%.3f", row.intensity);
-                ImGui::TableNextColumn();
-                ImGui::Text("%.0f, %.0f, %.0f", row.euler.x, row.euler.y, row.euler.z);
-                ImGui::PopID();
-            }
-            ImGui::EndTable();
-        }
-        ImGui::TextDisabled("* = overrides below apply to it. (main) = the light URP uses as main light.");
-        ImGui::InputText("Only lights named like", lightOverride.filter, IM_ARRAYSIZE(lightOverride.filter));
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Empty = every directional light.");
-        ImGui::Checkbox("##colorOn", &lightOverride.colorOn);
-        ImGui::SameLine();
-        ImGui::ColorEdit3("Color", lightOverride.color, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
-        if (ImGui::Checkbox("##intensityOn", &lightOverride.intensityOn) && lightOverride.intensityOn)
-            lightOverride.intensityRatioOn = false;
-        ImGui::SameLine();
-        ImGui::DragFloat("Intensity", &lightOverride.intensity, 0.01f, 0.0f, 8.0f);
-        if (ImGui::Checkbox("##intensityRatioOn", &lightOverride.intensityRatioOn) && lightOverride.intensityRatioOn)
-            lightOverride.intensityOn = false;
-        ImGui::SameLine();
-        ImGui::SliderFloat("Intensity Ratio", &lightOverride.intensityRatio, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Multiplies each matching light's in-game intensity as it changes.");
-        ImGui::Checkbox("##directionOn", &lightOverride.directionOn);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::CalcItemWidth() * 0.5f);
-        ImGui::SliderFloat("Yaw", &lightOverride.yaw, -180.0f, 180.0f, "%.0f");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::CalcItemWidth() * 0.5f);
-        ImGui::SliderFloat("Pitch", &lightOverride.pitch, -90.0f, 90.0f, "%.0f");
-        ImGui::Checkbox("Direction follows the camera", &lightOverride.relative);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip(
-            "On: yaw 0 / pitch 0 lights the characters from the camera, so they are never backlit.\n"
-            "Off: yaw and pitch are world angles, as in the Rotation column.");
-    }
+    if (ImGui::CollapsingHeader("Lights", ImGuiTreeNodeFlags_DefaultOpen)) DrawLightEditor(lightRows);
 
     if (ImGui::CollapsingHeader("Character shading", ImGuiTreeNodeFlags_DefaultOpen)) {
         char label[96];
@@ -1089,18 +985,10 @@ void DrawGui() {
     DrawTarget(shadowSettings);
     DrawTarget(lightConstraint);
 
-    char header[64];
-    snprintf(header, sizeof header, "Personal light  [%d]###personal", static_cast<int>(slots.size()));
-    if (ImGui::CollapsingHeader(header)) {
-        if (!personalOriginal) ImGui::TextDisabled("Unavailable in this game version.");
-        for (auto& [index, color] : slots)
-            ImGui::Text("slot %d: %.2f %.2f %.2f %.2f", index, color.r, color.g, color.b, color.a);
-        ImGui::Checkbox("##personalOn", &personalOverride.on);
-        ImGui::SameLine();
-        ImGui::ColorEdit4("All characters", personalOverride.color, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
-    }
+    DrawPersonalLight();
 
     if (ImGui::CollapsingHeader("Ambient (read-only)")) {
+        const auto& amb = ambient;
         ImGui::Text("Mode %s, intensity %.3f, sun: %s", AmbientModeName(amb.mode), amb.intensity, amb.sun.c_str());
         ImGui::Text("Sky %.2f %.2f %.2f | Equator %.2f %.2f %.2f | Ground %.2f %.2f %.2f",
             amb.sky.r, amb.sky.g, amb.sky.b, amb.equator.r, amb.equator.g, amb.equator.b, amb.ground.r, amb.ground.g, amb.ground.b);

@@ -20,6 +20,10 @@
 #include "tools/unsafe.hpp"
 #include "tools/mvDepth.hpp"
 #include "tools/lighting.hpp"
+#include "tools/mvSession.hpp"
+#include "tools/stageVisibility.hpp"
+#include "tools/postProcessing.hpp"
+#include "tools/modelBundles.hpp"
 
 //using namespace std;
 
@@ -57,6 +61,9 @@ UnitIdol overridenMvUnitIdols[8];
 std::map<std::string, std::string> replacementTexureNames{};
 std::unordered_map<Il2CppObject*, std::unique_ptr<LocalTransform>> transformOverriding{};
 std::vector<std::pair<std::string, std::string>> savedTransformOverridingJson{};
+
+std::map<int, RunwayMotion> knownRunwayMotions{};
+std::vector<OverrideRunwayMotionData> overrideRunwayMotionData(5);
 
 /// @return if the given `transform` is matched (maybe not modified if it's unavailable)
 bool OverrideTransform(Il2CppObject* transform) {
@@ -769,6 +776,60 @@ namespace
 		}
 	}
 
+	// photo studio unlocking
+	HOOK_ORIG_TYPE DioramaProductViewModel_IsLocked_orig;
+	bool DioramaProductViewModel_IsLocked_hook(void* self) {
+		if (g_unlock_photo_studio) {
+			return false;
+		}
+		return HOOK_CAST_CALL(bool, DioramaProductViewModel_IsLocked)(self);
+	}
+
+	HOOK_ORIG_TYPE RunwayPoseSettingContentViewModel_ctor_orig;
+	void RunwayPoseSettingContentViewModel_ctor_hook(void* self, void* motion, int position) {
+		HOOK_CAST_CALL(void, RunwayPoseSettingContentViewModel_ctor)(self, motion, position);
+
+		static auto klass_MstRunwayMotion = il2cpp_symbols_logged::get_class("PRISM.Definitions.dll", "PRISM.Definitions", "MstRunwayMotion");
+		static auto method_MstRunwayMotion_get_Id = il2cpp_symbols_logged::get_method(klass_MstRunwayMotion, "get_Id", 0);
+		static auto method_MstRunwayMotion_get_MotionName = il2cpp_symbols_logged::get_method(klass_MstRunwayMotion, "get_MotionName", 0);
+		static auto method_MstRunwayMotion_get_IsPose = il2cpp_symbols_logged::get_method(klass_MstRunwayMotion, "get_IsPose", 0);
+		static auto method_MstRunwayMotion_get_IsWalkingPattern = il2cpp_symbols_logged::get_method(klass_MstRunwayMotion, "get_IsWalkingPattern", 0);
+
+		const auto managedMotion = (Il2CppObject*)motion;
+
+		static bool motionSaved = false;
+		static bool headerPrinted = false;
+
+		if (!motionSaved) {
+			if (!headerPrinted) {
+				std::cout << "=== Runway Motions ===" << std::endl << "Id\tName\tIsWalking\tIsPose\n";
+				headerPrinted = true;
+			}
+
+			auto id = method_MstRunwayMotion_get_Id->Invoke(managedMotion, {})->unbox_value<int>();
+			auto name = method_MstRunwayMotion_get_MotionName->Invoke<Il2CppString*>(managedMotion, {})->ToUtf8String();
+			auto isWalking = method_MstRunwayMotion_get_IsWalkingPattern->Invoke(managedMotion, {})->unbox_value<bool>();
+			auto isPose = method_MstRunwayMotion_get_IsPose->Invoke(managedMotion, {})->unbox_value<bool>();
+
+			if (knownRunwayMotions.find(id) != knownRunwayMotions.end()) {
+				motionSaved = true;
+			}
+			else {
+				std::cout
+					<< id << '\t' << name << '\t'
+					<< (isWalking ? "O" : "X") << '\t' << (isPose ? "O" : "X")
+					<< std::endl;
+
+				RunwayMotion savedata{
+					.Id = id,
+					.Name = name,
+					.IsWalking = isWalking,
+					.IsPose = isPose
+				};
+				knownRunwayMotions.emplace(id, savedata);
+			}
+		}
+	}
 
 	HOOK_ORIG_TYPE LocalizationManager_GetTextOrNull_orig;
 	Il2CppString* LocalizationManager_GetTextOrNull_hook(void* _this, Il2CppString* category, int id) {
@@ -2276,6 +2337,45 @@ namespace
 		}
 	}
 
+	HOOK_DEF(void*, LiveScene__getAudienceColor)(void* characters, int songTypeID, const MethodInfo* method) {
+		static auto klass_Character = il2cpp_symbols_logged::get_class(
+			"PRISM.Legacy.dll", "PRISM", "Character");
+		static auto field_Character_masterCharaData = il2cpp_symbols_logged::il2cpp_class_get_field_from_name(
+			klass_Character, "masterCharaData");
+		static auto method_MstCharacterInfo_get_Id = il2cpp_symbols_logged::get_method(
+			"PRISM.Definitions.dll", "PRISM.Definitions", "MstCharacterInfo", "get_Id", 0);
+		static auto klass_Color = il2cpp_symbols_logged::get_class(
+			"UnityEngine.CoreModule.dll", "UnityEngine", "Color");
+
+		std::unordered_map<int, int> characterIndices;
+		std::vector<Il2CppObject*> uniqueCharacters;
+		std::vector<int> colorIndices;
+		il2cpp_symbols::iterate_IEnumerable<Il2CppObject*>(characters, [&](Il2CppObject* character) {
+			auto masterCharaData = il2cpp_symbols::read_field<Il2CppObject*>(character, field_Character_masterCharaData);
+			const auto characterId = method_MstCharacterInfo_get_Id->Invoke(masterCharaData, {})->unbox_value<int>();
+			auto [it, inserted] = characterIndices.emplace(characterId, (int)(uniqueCharacters.size()));
+			if (inserted) {
+				uniqueCharacters.push_back(character);
+			}
+			colorIndices.push_back(it->second);
+		});
+
+		auto uniqueCharactersArray = il2cpp_array_new(klass_Character, uniqueCharacters.size());
+		for (int i = 0; i < uniqueCharacters.size(); ++i) {
+			il2cpp_symbols::array_set_value(uniqueCharactersArray, uniqueCharacters[i], i);
+		}
+
+		auto colors = HOOK_CAST_CALL(void*, LiveScene__getAudienceColor)(uniqueCharactersArray, songTypeID, method);
+		if (colorIndices.size() == uniqueCharacters.size()) return colors;
+
+		auto expandedColors = il2cpp_array_new(klass_Color, colorIndices.size());
+		for (int i = 0; i < colorIndices.size(); ++i) {
+			auto color = il2cpp_symbols::array_get_value(colors, colorIndices[i]);
+			il2cpp_symbols::array_set_value(expandedColors, color, i);
+		}
+		return expandedColors;
+	}
+
 	HOOK_ORIG_TYPE LiveMVStartData_ctor_orig;
 	void LiveMVStartData_ctor_hook(void* _this, void* mvStage, void* sceneName, void* onStageIdols, void* cameraworkConfig, int vocalSeparatedMode, int vocalSeparatedSoloIndex, int renderingDynamicRange, int soundEffectMode, bool isSortIdols) {
 		if (g_override_isVocalSeparatedOn) {
@@ -2292,11 +2392,135 @@ namespace
 		return method_get_OnStageIdols->Invoke(data, {});
 	}
 
+	Il2CppObject* CreateRunwayMotionInstanceOrDefault(int id) {
+		if (id <= 0) return nullptr;
+
+		// IAdapterLocator locator = IAdapterLocator.Instance;
+		static auto method_IAdapterLocator_get_Instance = il2cpp_symbols_logged::get_method(
+			"PRISM.Adapters.dll", "PRISM.Adapters",
+			"IAdapterLocator", "get_Instance", 0);
+		auto locator = method_IAdapterLocator_get_Instance->Invoke<Il2CppObject*>(nullptr, {});
+		auto locatorType = il2cpp_symbols::get_class_from_instance(locator);
+
+		// MasterData masterData = locator.MasterData;
+		auto method_locatorType_get_MasterData = il2cpp_class_get_method_from_name(
+			locatorType, "get_MasterData", 0);
+		auto masterData = method_locatorType_get_MasterData
+			->Invoke<Il2CppObject*>(locator, {});
+
+		// SortedMasterTable<int, MstRunwayMotion> runwayMotions = masterData.RunwayMotions;
+		static auto klass_MasterData = il2cpp_symbols_logged::get_class(
+			"PRISM.Definitions.dll", "PRISM.Definitions", "MasterData");
+		static auto field_MasterData_RunwayMotions =
+			il2cpp_symbols_logged::il2cpp_class_get_field_from_name(
+				klass_MasterData, "RunwayMotions");
+		auto runwayMotions = il2cpp_symbols::read_field<Il2CppObject*>(
+			masterData, field_MasterData_RunwayMotions);
+
+		// var motion = runwayMotions.GetValueOrDefault(id);
+		// if (motion is null) { Console.WriteLine(...); }
+		// return motion;
+		auto method_runwayMotions_GetValueOrDefault =
+			il2cpp_class_get_method_from_name(il2cpp_symbols::get_class_from_instance(
+				runwayMotions), "GetValueOrDefault", 1);
+		auto motion = method_runwayMotions_GetValueOrDefault
+			->Invoke<Il2CppObject*>(runwayMotions, { (Il2CppObject*)&id }
+			);
+		if (!motion) {
+			printf("[Error] Failed to resolve motion id '%d' from MasterData.", id);
+		}
+		return motion;
+	}
+
+	void OverrideRunwayStartData(
+		Il2CppObject* runwayEventStartData, int position, int walkingId, int poseId
+	) {
+		// RunwayEventMotionConfig config = runwayEventStartData.MotionConfig;
+		static auto method_RunwayEventStartData_get_MotionConfig = il2cpp_symbols_logged::get_method(
+			"PRISM.Legacy.dll", "PRISM.RunwayEvent",
+			"RunwayEventStartData", "get_MotionConfig", 0);
+		auto config = method_RunwayEventStartData_get_MotionConfig
+			->Invoke<Il2CppObject*>(runwayEventStartData, {});
+
+		// IReadOnlyList<RunwayEventMotion> motions = config.Motions;
+		static auto method_RunwayEventMotionConfig_get_Motions = il2cpp_symbols_logged::get_method(
+			"PRISM.Legacy.dll", "PRISM.RunwayEvent",
+			"RunwayEventMotionConfig", "get_Motions", 0);
+		auto motions = method_RunwayEventMotionConfig_get_Motions
+			->Invoke<Il2CppObject*>(config, {});
+
+		// MstRunwayMotion walking = ::CreateRunwayMotionInstanceOrDefault(walkingId);
+		auto walking = CreateRunwayMotionInstanceOrDefault(walkingId);
+		// if (!walking.IsWalkingPattern) {
+		//     Console.WriteLine(...);
+		//     walking = null;
+		// }
+		static auto method_MstRunwayMotion_get_IsWalkingPattern =
+			il2cpp_symbols_logged::get_method(
+				"PRISM.Definitions.dll", "PRISM.Definitions",
+				"MstRunwayMotion", "get_IsWalkingPattern", 0);
+		auto isWalkingPattern = method_MstRunwayMotion_get_IsWalkingPattern
+			->Invoke((Il2CppObject*)walking, {})
+			->unbox_value<bool>();
+		if (!isWalkingPattern) {
+			std::cout << "[OverrideRunwayStartData] Motion id '" << walkingId << "' isn't a walking. Keeping unchanged." << std::endl;
+			walking = nullptr;
+		}
+
+		// MstRunwayMotion pose = ::CreateRunwayMotionInstanceOrDefault(poseId);
+		auto pose = CreateRunwayMotionInstanceOrDefault(poseId);
+		// if (!pose.IsPose) {
+		//     Console.WriteLine(...);
+		//     pose = null;
+		// }
+		static auto method_MstRunwayMotion_get_IsPose =
+			il2cpp_symbols_logged::get_method(
+				"PRISM.Definitions.dll", "PRISM.Definitions",
+				"MstRunwayMotion", "get_IsPose", 0);
+		auto isPose = method_MstRunwayMotion_get_IsPose
+			->Invoke((Il2CppObject*)pose, {})
+			->unbox_value<bool>();
+		if (!isPose) {
+			std::cout << "[OverrideRunwayStartData] Motion id '" << walkingId << "' isn't a pose. Keeping unchanged." << std::endl;
+			pose = nullptr;
+		}
+
+		// if (position < motions.Length) {
+		//     var item = motions[position];
+		//     if (walking != null) { item.WalkingMotion = walking; }
+		//     if (pose != null) { item.PoseMotion = pose; }
+		//     if (walking != null || pose != null) Console.WriteLine(...);
+		// }
+		if (position < il2cpp_array_length(motions)) {
+			static auto method_RunwayEventMotion_set_WalkingMotion = il2cpp_symbols_logged::get_method(
+				"PRISM.Legacy.dll", "PRISM.RunwayEvent", "RunwayEventMotion", "set_WalkingMotion", 1);
+			static auto method_RunwayEventMotion_set_PoseMotionn = il2cpp_symbols_logged::get_method(
+				"PRISM.Legacy.dll", "PRISM.RunwayEvent", "RunwayEventMotion", "set_PoseMotion", 1);
+
+			auto item = (Il2CppObject*)il2cpp_symbols::array_get_value(motions, position);
+			if (walking)
+				method_RunwayEventMotion_set_WalkingMotion->InvokeAsVoid(item, { walking });
+			if (pose)
+				method_RunwayEventMotion_set_PoseMotionn->InvokeAsVoid(item, { pose });
+			if (walking || pose) {
+				std::cout << "[OverrideRunwayStartData] set position[" << position <<
+					"] to walk '" << walkingId
+					<< "', pose '" << poseId
+					<< "'." << std::endl;
+			}
+		}
+	}
+
 	HOOK_ORIG_TYPE LiveStartDataExtensions_PreLoadAsync_orig;
 	void* LiveStartDataExtensions_PreLoadAsync_hook(void* retstr, Il2CppObject* data, const MethodInfo* method) {
 		auto onStageIdols = GetLiveStartDataOnStageIdols(data);
 		if (onStageIdols != nullptr) {
 			ModifyOnStageIdols(onStageIdols);
+		}
+		if (g_override_runway_motion) {
+			for (int i = 0; i < overrideRunwayMotionData.size(); ++i) {
+				OverrideRunwayStartData(data, i, overrideRunwayMotionData[i].WalkingMotionId, overrideRunwayMotionData[i].PoseMotionId);
+			}
 		}
 		return HOOK_CAST_CALL(void*, LiveStartDataExtensions_PreLoadAsync)(retstr, data, method);
 	}
@@ -2386,7 +2610,11 @@ namespace
 			printf("MainThreadDispatcher Error: %s\n", ex.what());
 		}
 		OverrideAllTransforms();
+		mv_session::Update(lighting::WantsFrame() || post_processing::WantsFrame() || stage_visibility::enabled.load());
+		stage_visibility::Update();
 		lighting::Update();
+		post_processing::BeginFrame();
+		post_processing::UpdateSceneEffects();
 		return HOOK_CAST_CALL(void, MainThreadDispatcher_LateUpdate)(_this, method);
 	}
 
@@ -3078,6 +3306,7 @@ namespace
 		if (transform) {
 			baseCameraTransform = transform;
 			baseCamera = ret;
+			post_processing::SetBaseCamera(ret);
 		}
 
 		return ret;
@@ -3613,7 +3842,15 @@ namespace
 			"PRISM.Legacy.dll", "PRISM.Domain",
 			"StoryExtensions", "IsLocked", 1
 		);
+		auto DioramaProductViewModel_IsLocked_addr = il2cpp_symbols_logged::get_method_pointer(
+			"PRISM.Adapters.dll", "PRISM.Adapters",
+			"DioramaProductViewModel", "IsLocked", 0
+		);
 
+		auto RunwayPoseSettingContentViewModel_ctor_addr = il2cpp_symbols_logged::get_method_pointer(
+			"PRISM.Adapters.dll", "PRISM.Adapters",
+			"RunwayPoseSettingContentViewModel", ".ctor", 2
+		);
 		auto LocalizationManager_GetTextOrNull_addr = il2cpp_symbols::get_method_pointer(
 			"PRISM.Legacy.dll", "ENTERPRISE.Localization",
 			"LocalizationManager", "GetTextOrNull", 2
@@ -3939,6 +4176,8 @@ namespace
 #pragma endregion
 		ADD_HOOK(SetResolution, "SetResolution at %p");
 		ADD_HOOK_1(StoryExtensions_IsLocked);
+		ADD_HOOK_1(DioramaProductViewModel_IsLocked);
+		ADD_HOOK_1(RunwayPoseSettingContentViewModel_ctor);
 		ADD_HOOK(LocalizationManager_GetTextOrNull, "LocalizationManager_GetTextOrNull at %p");
 		ADD_HOOK(GetResolutionSize, "GetResolutionSize at %p");
 		ADD_HOOK(AssetBundle_LoadAsset, "AssetBundle_LoadAsset at %p");
@@ -4004,6 +4243,7 @@ namespace
 
 		ADD_HOOK(LiveMVStartData_ctor, "LiveMVStartData_ctor at %p");
 		ADD_HOOK_1(LiveStartDataExtensions_PreLoadAsync);
+		ADD_HOOK_ADDR(PRISM.Legacy.dll, PRISM, LiveScene, _getAudienceColor, 2);
 
 		ADD_HOOK_1(Subject_OnNext);
 		ADD_HOOK_1(MagicaCloth_BuildAndRun);
@@ -4021,8 +4261,11 @@ namespace
 
 		mv_depth::Install();
 		lighting::Install();
+		post_processing::Install();
+		stage_visibility::Install();
 		tools::AddNetworkingHooks();
 
+		model_bundles::Install();
 		LoadReplacementTextures();
 		printf("%zu textures are loaded to replace.\n", replacementTexureNames.size());
 

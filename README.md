@@ -32,8 +32,11 @@
   - 手动编辑登场偶像，可以选择未解锁偶像
 - 角色身体参数实时修改，可修改 身高、头部、胸部、手臂、手掌 大小 **(在 GUI 中修改)**
 - 实时查看并覆盖场景光照 **(在 GUI 中修改)**
+- [用 Blender 离线编辑网格，启动游戏时自动加载](docs/blender-model-replacement.md)（实验功能）
 - 运行时模型贴图提取和替换
 - 身体姿势数据复制
+- Photo Studio 内容解锁
+- Runway 动作覆盖（包含未解锁内容）
 
 
 
@@ -49,6 +52,7 @@
 | maxFps                     | Int                                      | `60`                                   | 最大帧数<br>当启用 `enableVSync` 时，此项配置失效    |
 | 3DResolutionScale          | Float                                    | `1.0`                                  | 3D 渲染分辨率倍率                                    |
 | localifyBasePath           | String                                   | `scsp_localify`                        | 本地化文件目录                                       |
+| modelOverridePath          | String                                   | `ModelExports`                         | [模型替换目录](docs/blender-model-replacement.md)，可用绝对路径或相对游戏目录的路径。启动时递归读取各模型目录中的 `metadata.json` |
 | hotKey                     | String (Char)                            | `u`                                    | 按下 `Ctrl` + 此项配置的热键，**打开插件 GUI**       |
 | dumpUntransLyrics          | Bool                                     | `false`                                | dump 未翻译的歌词                                    |
 | dumpUntransLocal2          | Bool                                     | `false`                                | dump 未翻译的文本                                    |
@@ -58,6 +62,7 @@
 | blockOutOfFocus            | Bool                                     | `true`                                 | 拦截窗口失焦事件<br>切换到其它窗口后不会触发游戏暂停 |
 | baseFreeCamera             | [BaseFreeCamera](#BaseFreeCamera) Object | [BaseFreeCamera](#BaseFreeCamera)      | 自由视角配置                                         |
 | unlockPIdolAndSCharaEvents | Bool                                     | `false`                                | 解锁 `角色` - `一览` 中的P卡和S卡事件                |
+| unlockPhotoStudio          | Bool                                     | `false`                                | 解锁 Photo Studio 中的内容                          |
 | startResolution            | [Resolution](#Resolution) Object         | [Resolution](#Resolution)              | 启动游戏初始分辨率                                   |
 
 
@@ -183,21 +188,31 @@ JSON值说明：对于按键设置接受以下两种类型的值：
 
 # 光照工具 (Lighting tools)
 
-在插件 GUI 中勾选 `Lighting tools` 打开 `Lighting` 窗口。首次勾选前不会改动游戏内任何数据；取消某项覆盖（或取消 `Lighting tools`）后会恢复游戏原值。设置不会跨会话保存。
+在插件 GUI 中勾选 `Lighting tools` 打开 `Lighting` 窗口。首次勾选前不会改动游戏内任何数据。关闭面板、重新进入或切换 MV 都会保留锁定值。个人光按舞台站位重新绑定。手动解除锁定或退出游戏后，覆盖才会停止。
+
+场景光源表也会列出父对象未激活的 Unity 光源，并标为 `inactive`。MV 中的 `Stage light effects` 会列出可识别的聚光灯光束与激光等渲染或粒子效果。其锁定和开关与后处理面板共用，通过 `Copy current effects` 保存。
 
 | 分组 | 显示与可覆盖的内容 |
 | ---- | ------------------ |
-| Lights | 所有激活光源的类型、颜色、强度、旋转。覆盖作用于平行光（可用名称过滤）：颜色、强度、方向。勾选 `Direction follows the camera` 时，yaw 0 / pitch 0 表示从相机方向打光，角色不会逆光。 |
+| Lights | 场景光源表格始终显示，下方默认显示共用的平行光设置。选择表格中的一行会在同一区域打开该光源的编辑器，点击 `Shared directional settings` 可返回共用设置。单个光源已锁定的属性优先于共用设置。可单独锁定颜色或强度，也可将强度设为游戏值的 0–1 倍。平行光和聚光灯可调整方向或跟随相机，点光源和聚光灯可调整位置及范围。 |
 | Character shading | `Face follows light direction` / `Hair follows light direction`。脸部与身体使用同一个着色器，但脸部（以及大多数头发）材质默认关闭了光照方向项（`_ShadeOn = 0`），因此逆光时不会进入暗部色。勾选后与身体一样随光照方向明暗变化。`[n]` 为当前场景角色上找到的此类材质数量。 |
 | Character lighting | 游戏全局的卡通明暗与边缘光参数（`_DiffuseBorder`、`_DiffuseBlur`、`_Rim*`）。 |
 | Character self-shadow | 角色自阴影设置，包含场景 Volume 与渲染器默认值（开关、阴影方向来源、角度、范围、bias）。 |
 | Light direction constraint | 部分场景用于重定向光源的组件偏移。`[0]` 表示当前场景没有该组件。 |
-| Personal light | 游戏为每个角色设置的个人光颜色，以及一个作用于所有角色的覆盖颜色。 |
+| Personal light | 可为所有角色设置统一颜色，也可按舞台站位单独锁定颜色。 |
 | Ambient | 只读。 |
 
-`Copy current lighting` 会把当前生效的光照以 JSON 复制到剪贴板：包含上表各分组的全部可设置项（光源、角色着色、角色光照、自阴影、光照方向约束、个人光），已覆盖的项取覆盖值，否则取游戏当前值。光源数值取自 `(main)` 光源，个人光取自第一个角色槽位。`Paste lighting` 会应用这份 JSON，并勾选其中每一项的覆盖，使其不再被游戏实时改动。`Unlock all` 一次性取消全部覆盖，把所有数值交还给游戏。
+在 `Copy current lighting` 旁选择十个槽位之一。复制会保存列表中的光源、共用设置和各站位的个人光。`Paste lighting` 保留已锁定的设置，只补充未锁定的值。先按层级路径和类型匹配，再按唯一的名称和类型匹配。存在歧义时跳过，仅在普通 3D MV 中创建缺失光源的替代对象。`Unlock all` 会恢复仍存在的原光源并移除替代光源。
 
 数值在每个相机渲染前写入，因此不会被游戏的 Timeline 覆盖。若窗口提示 `Render callback inactive`，说明游戏版本改动了被 hook 的方法，光源覆盖可能闪烁。
+
+# 后处理与角色显示
+
+`Copy current effects` 使用独立的十个槽位，保存当前生效或已锁定的效果及可编辑的配置参数。`Paste effects` 跳过已锁定的行。切换 MV 后，锁定的效果会自动重新匹配来源。缺少资源时会保留卡片，等待来源恢复。仅在普通 3D MV 中通过支持的数值和颜色参数重建缺失的 URP 配置。离开 MV 时会移除临时替代对象，保留锁定值。其他模式仍可编辑已有的光源与效果。纹理、曲线、旧版后处理配置、粒子、相框及舞台对象仍依赖游戏中的原始资源。粘贴后可查看部分还原和跳过的数量。解除行锁定即可移除对应覆盖。
+
+两个面板均使用 MV 舞台 ID 标记已保存的槽位，重名时依次追加 `_0`、`_1` 等后缀。切换场景不会清空槽位，重启游戏后清空。
+
+勾选 `Never hide character on stage` 可使 3D MV 中正在演出的角色保持激活。取消勾选后恢复游戏最近请求的状态。着色器淡出和动画仍由游戏控制。
 
 
 # 如何汉化

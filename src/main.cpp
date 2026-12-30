@@ -47,10 +47,12 @@ bool g_unlock_all_headwear = false;
 bool g_show_hidden_costumes = false;
 bool g_save_and_replace_costume_changes = false;
 bool g_overrie_mv_unit_idols = false;
+bool g_override_runway_motion = false;
 bool g_apply_costumes_automatically = false;
 bool g_override_isVocalSeparatedOn = false;
 bool g_enable_chara_param_edit = false;
 bool g_unlock_PIdol_and_SChara_events = false;
+bool g_unlock_photo_studio = false;
 int g_start_resolution_w = -1;
 int g_start_resolution_h = -1;
 bool g_start_resolution_fullScreen = false;
@@ -86,6 +88,7 @@ float g_magicacloth_springNoise = 0.1f;
 
 
 std::filesystem::path g_localify_base("scsp_localify");
+std::filesystem::path g_model_override_path("ModelExports");
 constexpr const char ConfigJson[] = "scsp-config.json";
 
 const auto CONSOLE_TITLE = L"iM@S SCSP Tools By chinosk";
@@ -202,6 +205,12 @@ namespace
 			if (document.HasMember("localifyBasePath")) {
 				g_localify_base = document["localifyBasePath"].GetString();
 			}
+			if (document.HasMember("modelOverridePath")) {
+				const auto& path = document["modelOverridePath"];
+				if (path.IsString() && path.GetStringLength() && path.GetStringLength() == strlen(path.GetString())) {
+					g_model_override_path = std::filesystem::u8path(path.GetString());
+				}
+			}
 			if (document.HasMember("hotKey")) {
 				hotKey = document["hotKey"].GetString()[0];
 			}
@@ -267,6 +276,9 @@ namespace
 			}
 			if (document.HasMember("unlockPIdolAndSCharaEvents")) {
 				g_unlock_PIdol_and_SChara_events = document["unlockPIdolAndSCharaEvents"].GetBool();
+			}
+			if (document.HasMember("unlockPhotoStudio")) {
+				g_unlock_photo_studio = document["unlockPhotoStudio"].GetBool();
 			}
 
 			if (document.HasMember("startResolution")) {
