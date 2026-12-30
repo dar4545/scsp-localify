@@ -2392,122 +2392,84 @@ namespace
 		return method_get_OnStageIdols->Invoke(data, {});
 	}
 
-	Il2CppObject* CreateRunwayMotionInstanceOrDefault(int id) {
-		if (id <= 0) return nullptr;
+	Il2CppObject* ResolveRunwayMotionOverride(int id, const MethodInfo* isExpectedKind, const char* kind) {
+		if (id <= 0 || !isExpectedKind) return nullptr;
 
-		// IAdapterLocator locator = IAdapterLocator.Instance;
-		static auto method_IAdapterLocator_get_Instance = il2cpp_symbols_logged::get_method(
-			"PRISM.Adapters.dll", "PRISM.Adapters",
-			"IAdapterLocator", "get_Instance", 0);
-		auto locator = method_IAdapterLocator_get_Instance->Invoke<Il2CppObject*>(nullptr, {});
-		auto locatorType = il2cpp_symbols::get_class_from_instance(locator);
+		static auto getLocator = il2cpp_symbols_logged::get_method(
+			"PRISM.Adapters.dll", "PRISM.Adapters", "IAdapterLocator", "get_Instance", 0);
+		auto locator = getLocator ? getLocator->Invoke(nullptr, {}) : nullptr;
+		if (!locator) return nullptr;
 
-		// MasterData masterData = locator.MasterData;
-		auto method_locatorType_get_MasterData = il2cpp_class_get_method_from_name(
-			locatorType, "get_MasterData", 0);
-		auto masterData = method_locatorType_get_MasterData
-			->Invoke<Il2CppObject*>(locator, {});
+		auto getMasterData = il2cpp_class_get_method_from_name(locator->klass, "get_MasterData", 0);
+		auto masterData = getMasterData ? getMasterData->Invoke(locator, {}) : nullptr;
+		if (!masterData) return nullptr;
 
-		// SortedMasterTable<int, MstRunwayMotion> runwayMotions = masterData.RunwayMotions;
-		static auto klass_MasterData = il2cpp_symbols_logged::get_class(
+		static auto masterDataClass = il2cpp_symbols_logged::get_class(
 			"PRISM.Definitions.dll", "PRISM.Definitions", "MasterData");
-		static auto field_MasterData_RunwayMotions =
-			il2cpp_symbols_logged::il2cpp_class_get_field_from_name(
-				klass_MasterData, "RunwayMotions");
-		auto runwayMotions = il2cpp_symbols::read_field<Il2CppObject*>(
-			masterData, field_MasterData_RunwayMotions);
+		static auto runwayMotionsField = masterDataClass ?
+			il2cpp_symbols_logged::il2cpp_class_get_field_from_name(masterDataClass, "RunwayMotions") : nullptr;
+		if (!runwayMotionsField) return nullptr;
+		auto runwayMotions = il2cpp_symbols::read_field<Il2CppObject*>(masterData, runwayMotionsField);
+		if (!runwayMotions) return nullptr;
 
-		// var motion = runwayMotions.GetValueOrDefault(id);
-		// if (motion is null) { Console.WriteLine(...); }
-		// return motion;
-		auto method_runwayMotions_GetValueOrDefault =
-			il2cpp_class_get_method_from_name(il2cpp_symbols::get_class_from_instance(
-				runwayMotions), "GetValueOrDefault", 1);
-		auto motion = method_runwayMotions_GetValueOrDefault
-			->Invoke<Il2CppObject*>(runwayMotions, { (Il2CppObject*)&id }
-			);
+		auto getMotion = il2cpp_class_get_method_from_name(runwayMotions->klass, "GetValueOrDefault", 1);
+		auto motion = getMotion ? getMotion->Invoke(runwayMotions, { reinterpret_cast<Il2CppObject*>(&id) }) : nullptr;
 		if (!motion) {
-			printf("[Error] Failed to resolve motion id '%d' from MasterData.", id);
+			std::cout << "[OverrideRunwayStartData] Unknown motion ID " << id << ". Keeping the existing " << kind << ".\n";
+			return nullptr;
+		}
+
+		auto matchesKind = isExpectedKind->Invoke(motion, {});
+		if (!matchesKind || !matchesKind->unbox_value<bool>()) {
+			std::cout << "[OverrideRunwayStartData] Motion ID " << id << " is not a " << kind << ". Keeping the existing motion.\n";
+			return nullptr;
 		}
 		return motion;
 	}
 
-	void OverrideRunwayStartData(
-		Il2CppObject* runwayEventStartData, int position, int walkingId, int poseId
-	) {
-		// RunwayEventMotionConfig config = runwayEventStartData.MotionConfig;
-		static auto method_RunwayEventStartData_get_MotionConfig = il2cpp_symbols_logged::get_method(
-			"PRISM.Legacy.dll", "PRISM.RunwayEvent",
-			"RunwayEventStartData", "get_MotionConfig", 0);
-		auto config = method_RunwayEventStartData_get_MotionConfig
-			->Invoke<Il2CppObject*>(runwayEventStartData, {});
+	void OverrideRunwayStartData(Il2CppObject* runwayEventStartData, int position, int walkingId, int poseId) {
+		if (walkingId <= 0 && poseId <= 0) return;
 
-		// IReadOnlyList<RunwayEventMotion> motions = config.Motions;
-		static auto method_RunwayEventMotionConfig_get_Motions = il2cpp_symbols_logged::get_method(
-			"PRISM.Legacy.dll", "PRISM.RunwayEvent",
-			"RunwayEventMotionConfig", "get_Motions", 0);
-		auto motions = method_RunwayEventMotionConfig_get_Motions
-			->Invoke<Il2CppObject*>(config, {});
+		static auto getConfig = il2cpp_symbols_logged::get_method(
+			"PRISM.Legacy.dll", "PRISM.RunwayEvent", "RunwayEventStartData", "get_MotionConfig", 0);
+		auto config = getConfig ? getConfig->Invoke(runwayEventStartData, {}) : nullptr;
+		if (!config) return;
 
-		// MstRunwayMotion walking = ::CreateRunwayMotionInstanceOrDefault(walkingId);
-		auto walking = CreateRunwayMotionInstanceOrDefault(walkingId);
-		// if (!walking.IsWalkingPattern) {
-		//     Console.WriteLine(...);
-		//     walking = null;
-		// }
-		static auto method_MstRunwayMotion_get_IsWalkingPattern =
-			il2cpp_symbols_logged::get_method(
-				"PRISM.Definitions.dll", "PRISM.Definitions",
-				"MstRunwayMotion", "get_IsWalkingPattern", 0);
-		auto isWalkingPattern = method_MstRunwayMotion_get_IsWalkingPattern
-			->Invoke((Il2CppObject*)walking, {})
-			->unbox_value<bool>();
-		if (!isWalkingPattern) {
-			std::cout << "[OverrideRunwayStartData] Motion id '" << walkingId << "' isn't a walking. Keeping unchanged." << std::endl;
-			walking = nullptr;
+		static auto getMotions = il2cpp_symbols_logged::get_method(
+			"PRISM.Legacy.dll", "PRISM.RunwayEvent", "RunwayEventMotionConfig", "get_Motions", 0);
+		auto motions = getMotions ? getMotions->Invoke(config, {}) : nullptr;
+		if (!motions) return;
+
+		static auto arrayClass = il2cpp_symbols_logged::get_class_corlib("System", "Array");
+		Il2CppObject* item = nullptr;
+		if (arrayClass && il2cpp_class_is_assignable_from(arrayClass, motions->klass)) {
+			if (position >= il2cpp_array_length(motions)) return;
+			item = static_cast<Il2CppObject*>(il2cpp_symbols::array_get_value(motions, position));
 		}
-
-		// MstRunwayMotion pose = ::CreateRunwayMotionInstanceOrDefault(poseId);
-		auto pose = CreateRunwayMotionInstanceOrDefault(poseId);
-		// if (!pose.IsPose) {
-		//     Console.WriteLine(...);
-		//     pose = null;
-		// }
-		static auto method_MstRunwayMotion_get_IsPose =
-			il2cpp_symbols_logged::get_method(
-				"PRISM.Definitions.dll", "PRISM.Definitions",
-				"MstRunwayMotion", "get_IsPose", 0);
-		auto isPose = method_MstRunwayMotion_get_IsPose
-			->Invoke((Il2CppObject*)pose, {})
-			->unbox_value<bool>();
-		if (!isPose) {
-			std::cout << "[OverrideRunwayStartData] Motion id '" << walkingId << "' isn't a pose. Keeping unchanged." << std::endl;
-			pose = nullptr;
+		else {
+			auto getCount = il2cpp_class_get_method_from_name(motions->klass, "get_Count", 0);
+			auto getItem = il2cpp_class_get_method_from_name(motions->klass, "get_Item", 1);
+			if (!getCount || !getItem) return;
+			auto count = getCount->Invoke(motions, {});
+			if (!count || position >= count->unbox_value<int>()) return;
+			item = getItem->Invoke(motions, { reinterpret_cast<Il2CppObject*>(&position) });
 		}
+		if (!item) return;
 
-		// if (position < motions.Length) {
-		//     var item = motions[position];
-		//     if (walking != null) { item.WalkingMotion = walking; }
-		//     if (pose != null) { item.PoseMotion = pose; }
-		//     if (walking != null || pose != null) Console.WriteLine(...);
-		// }
-		if (position < il2cpp_array_length(motions)) {
-			static auto method_RunwayEventMotion_set_WalkingMotion = il2cpp_symbols_logged::get_method(
-				"PRISM.Legacy.dll", "PRISM.RunwayEvent", "RunwayEventMotion", "set_WalkingMotion", 1);
-			static auto method_RunwayEventMotion_set_PoseMotionn = il2cpp_symbols_logged::get_method(
-				"PRISM.Legacy.dll", "PRISM.RunwayEvent", "RunwayEventMotion", "set_PoseMotion", 1);
+		static auto isWalking = il2cpp_symbols_logged::get_method(
+			"PRISM.Definitions.dll", "PRISM.Definitions", "MstRunwayMotion", "get_IsWalkingPattern", 0);
+		static auto isPose = il2cpp_symbols_logged::get_method(
+			"PRISM.Definitions.dll", "PRISM.Definitions", "MstRunwayMotion", "get_IsPose", 0);
+		static auto setWalking = il2cpp_symbols_logged::get_method(
+			"PRISM.Legacy.dll", "PRISM.RunwayEvent", "RunwayEventMotion", "set_WalkingMotion", 1);
+		static auto setPose = il2cpp_symbols_logged::get_method(
+			"PRISM.Legacy.dll", "PRISM.RunwayEvent", "RunwayEventMotion", "set_PoseMotion", 1);
 
-			auto item = (Il2CppObject*)il2cpp_symbols::array_get_value(motions, position);
-			if (walking)
-				method_RunwayEventMotion_set_WalkingMotion->InvokeAsVoid(item, { walking });
-			if (pose)
-				method_RunwayEventMotion_set_PoseMotionn->InvokeAsVoid(item, { pose });
-			if (walking || pose) {
-				std::cout << "[OverrideRunwayStartData] set position[" << position <<
-					"] to walk '" << walkingId
-					<< "', pose '" << poseId
-					<< "'." << std::endl;
-			}
+		if (auto walking = ResolveRunwayMotionOverride(walkingId, isWalking, "walking motion"); walking && setWalking) {
+			setWalking->InvokeAsVoid(item, { walking });
+		}
+		if (auto pose = ResolveRunwayMotionOverride(poseId, isPose, "pose"); pose && setPose) {
+			setPose->InvokeAsVoid(item, { pose });
 		}
 	}
 
@@ -2517,9 +2479,14 @@ namespace
 		if (onStageIdols != nullptr) {
 			ModifyOnStageIdols(onStageIdols);
 		}
-		if (g_override_runway_motion) {
-			for (int i = 0; i < overrideRunwayMotionData.size(); ++i) {
-				OverrideRunwayStartData(data, i, overrideRunwayMotionData[i].WalkingMotionId, overrideRunwayMotionData[i].PoseMotionId);
+		if (g_override_runway_motion && data) {
+			static auto runwayDataClass = il2cpp_symbols_logged::get_class(
+				"PRISM.Legacy.dll", "PRISM.RunwayEvent", "RunwayEventStartData");
+			if (runwayDataClass && il2cpp_class_is_assignable_from(runwayDataClass, data->klass)) {
+				for (int i = 0; i < overrideRunwayMotionData.size(); ++i) {
+					const auto& motion = overrideRunwayMotionData[i];
+					OverrideRunwayStartData(data, i, motion.WalkingMotionId, motion.PoseMotionId);
+				}
 			}
 		}
 		return HOOK_CAST_CALL(void*, LiveStartDataExtensions_PreLoadAsync)(retstr, data, method);
