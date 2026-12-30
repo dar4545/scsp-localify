@@ -33,6 +33,7 @@ iM@S SCSP localify plugin.
 - Real-time Modification of Character Body Parameters, Adjust Height, Head, Chest, Arm, and Palm Size **(Modify in GUI)**
 - Live lighting inspection and override **(Modify in GUI)**
 - Runtime texture extracting and replacing
+- [Offline mesh editing with Blender](docs/blender-model-replacement.md) (experimental)
 - Copying body pose data
 - Unlock contents in Photo Studio
 - Override motions in runway (including locked contents)

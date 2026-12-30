@@ -407,6 +407,7 @@ extern bool g_dump_untrans_lyrics;
 extern bool g_dump_untrans_unlocal;
 extern std::string g_custom_font_path;
 extern std::filesystem::path g_localify_base;
+extern std::filesystem::path g_model_override_path;
 extern char hotKey;
 extern bool g_enable_free_camera;
 extern bool g_enable_camera_offset;

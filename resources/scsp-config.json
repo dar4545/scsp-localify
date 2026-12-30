@@ -5,6 +5,7 @@
   "maxFps": 60,
   "3DResolutionScale": 1.0,
   "localifyBasePath": "scsp_localify",
+  "modelOverridePath": "ModelExports",
   "hotKey": "u",
   "dumpUntransLyrics": false,
   "dumpUntransLocal2": false,

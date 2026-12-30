@@ -32,6 +32,7 @@
   - 手动编辑登场偶像，可以选择未解锁偶像
 - 角色身体参数实时修改，可修改 身高、头部、胸部、手臂、手掌 大小 **(在 GUI 中修改)**
 - 实时查看并覆盖场景光照 **(在 GUI 中修改)**
+- [用 Blender 离线编辑网格，启动游戏时自动加载](docs/blender-model-replacement.md)（实验功能）
 - 运行时模型贴图提取和替换
 - 身体姿势数据复制
 - Photo Studio 内容解锁
@@ -51,6 +52,7 @@
 | maxFps                     | Int                                      | `60`                                   | 最大帧数<br>当启用 `enableVSync` 时，此项配置失效    |
 | 3DResolutionScale          | Float                                    | `1.0`                                  | 3D 渲染分辨率倍率                                    |
 | localifyBasePath           | String                                   | `scsp_localify`                        | 本地化文件目录                                       |
+| modelOverridePath          | String                                   | `ModelExports`                         | [模型替换目录](docs/blender-model-replacement.md)，可用绝对路径或相对游戏目录的路径。启动时递归读取各模型目录中的 `metadata.json` |
 | hotKey                     | String (Char)                            | `u`                                    | 按下 `Ctrl` + 此项配置的热键，**打开插件 GUI**       |
 | dumpUntransLyrics          | Bool                                     | `false`                                | dump 未翻译的歌词                                    |
 | dumpUntransLocal2          | Bool                                     | `false`                                | dump 未翻译的文本                                    |

@@ -88,6 +88,7 @@ float g_magicacloth_springNoise = 0.1f;
 
 
 std::filesystem::path g_localify_base("scsp_localify");
+std::filesystem::path g_model_override_path("ModelExports");
 constexpr const char ConfigJson[] = "scsp-config.json";
 
 const auto CONSOLE_TITLE = L"iM@S SCSP Tools By chinosk";
@@ -203,6 +204,12 @@ namespace
 			}
 			if (document.HasMember("localifyBasePath")) {
 				g_localify_base = document["localifyBasePath"].GetString();
+			}
+			if (document.HasMember("modelOverridePath")) {
+				const auto& path = document["modelOverridePath"];
+				if (path.IsString() && path.GetStringLength() && path.GetStringLength() == strlen(path.GetString())) {
+					g_model_override_path = std::filesystem::u8path(path.GetString());
+				}
 			}
 			if (document.HasMember("hotKey")) {
 				hotKey = document["hotKey"].GetString()[0];

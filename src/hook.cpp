@@ -23,6 +23,7 @@
 #include "tools/mvSession.hpp"
 #include "tools/stageVisibility.hpp"
 #include "tools/postProcessing.hpp"
+#include "tools/modelBundles.hpp"
 
 //using namespace std;
 
@@ -4264,6 +4265,7 @@ namespace
 		stage_visibility::Install();
 		tools::AddNetworkingHooks();
 
+		model_bundles::Install();
 		LoadReplacementTextures();
 		printf("%zu textures are loaded to replace.\n", replacementTexureNames.size());
 
